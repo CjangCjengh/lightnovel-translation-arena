@@ -1,7 +1,7 @@
 {
   "name": "lightnovel-translation-arena",
   "version": "1.0.0",
-  "description": "Blind A/B Human Evaluation & Davidson-Bradley-Terry Leaderboard for Japanese-to-Chinese Light Novel Translation",
+  "description": "日文轻小说译文盲评对比与排行榜平台",
   "license": "MIT",
   "scripts": {
     "dev": "wrangler dev",
