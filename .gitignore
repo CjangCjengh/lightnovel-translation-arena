@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+data/raw/
+data/model_outputs/
+data/*.sql
+data/passages_*.json
+dist/

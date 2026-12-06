@@ -1,0 +1,4 @@
+# Copy this file to .dev.vars for local development.
+# For production, set via: npx wrangler secret put HF_TOKEN / ADMIN_TOKEN
+HF_TOKEN=hf_your_write_token_here
+ADMIN_TOKEN=your_strong_admin_token_here

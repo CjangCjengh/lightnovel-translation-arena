@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>轻小说翻译盲测</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="font-serif size-md">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <h1 class="site-title">轻小说翻译盲测</h1>
+        <nav class="main-nav" role="tablist">
+          <button class="nav-btn active" data-tab="arena" type="button">盲评对比</button>
+          <button class="nav-btn" data-tab="leaderboard" type="button">排行榜</button>
+          <button class="nav-btn" data-tab="agent" type="button">提交模型译文</button>
+          <button class="nav-btn" data-tab="admin" type="button">审核与同步</button>
+        </nav>
+      </div>
+      <div class="user-controls">
+        <button id="btnAnnotatorBadge" class="annotator-pill" type="button" title="点击管理昵称 ID 与恢复码">
+          <span class="dot"></span>
+          <span id="annotatorLabel">设置标注者 ID</span>
+        </button>
+        <button id="btnThemeToggle" class="icon-btn" type="button" title="切换日间暖纸 / 夜间主题">夜间</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: BLIND COMPARISON ARENA -->
+    <section id="tab-arena" class="tab-panel active">
+      <!-- Session & Filter Control Bar -->
+      <div class="arena-control-card">
+        <div class="arena-control-top">
+          <div class="mode-summary">
+            <span class="badge-mode" id="filterModeBadge">默认抽样</span>
+            <span class="mode-desc" id="filterModeDesc">50% 台版 vs 旗舰 AI · 50% 旗舰 AI 对战</span>
+            <button id="btnToggleFilter" class="btn-outline btn-sm" type="button">自选模型 / 译者</button>
+          </div>
+          <div class="session-actions">
+            <span class="session-counter">本轮已评 <strong id="sessionCountNum">0</strong> 题</span>
+            <button id="btnFinishSession" class="btn-secondary btn-sm" type="button" disabled>结束本轮并查看统计</button>
+          </div>
+        </div>
+
+        <!-- Expandable Custom Participant Selector -->
+        <div id="filterDrawer" class="filter-drawer hidden">
+          <div class="filter-drawer-header">
+            <div class="filter-hint">
+              可自由勾选若干个模型与台版译者进行定向盲评（本地专模默认随机不抽中，勾选后即可参评）；全部取消勾选则恢复默认抽样。
+            </div>
+            <div class="filter-quick-btns">
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="clear">清空（默认随机）</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="flagship-models">全选旗舰 AI</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="local-models">全选本地专模</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="all-tw">全选台版译者</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="all">全选全部</button>
+            </div>
+          </div>
+          <div class="filter-columns filter-columns-2">
+            <div class="filter-col">
+              <h4>旗舰 AI 模型</h4>
+              <div id="filterListModels" class="checkbox-grid"></div>
+              <h4 class="sub-col-hdr">本地专模 <span class="opt-in-note">仅自选勾选时抽中</span></h4>
+              <div id="filterListLocalModels" class="checkbox-grid"></div>
+            </div>
+            <div class="filter-col">
+              <h4>台版译者</h4>
+              <div id="filterListTw" class="checkbox-grid checkbox-grid-2col"></div>
+            </div>
+          </div>
+          <div class="filter-drawer-footer">
+            <button id="btnApplyFilter" class="btn-primary btn-sm" type="button">应用筛选并抽题</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Passage Context & Reading Toolbar -->
+      <div id="arenaWorkspace" class="arena-workspace">
+        <div class="passage-meta-card" id="passageMetaCard">
+          <div class="meta-top-row">
+            <div class="meta-book-info">
+              <span class="passage-id-tag" id="psgIdTag">加载中</span>
+              <span class="passage-book-title" id="psgBookTitle">正在准备盲评段落…</span>
+              <span class="passage-stats" id="psgStats"></span>
+            </div>
+            <div class="reading-toolbar">
+              <div class="seg-group" title="对照排版方式">
+                <button type="button" class="seg-btn active" data-layout="stacked">逐段叠排</button>
+                <button type="button" class="seg-btn hide-on-mobile" data-layout="three-col">三栏对齐</button>
+                <button type="button" class="seg-btn" data-layout="two-col">隐藏原文</button>
+              </div>
+              <button type="button" id="btnQuoteStyle" class="tool-btn" title="同步切换两边译文的引号样式">引号：「」</button>
+              <button type="button" id="btnDiffHighlight" class="tool-btn" title="标出两版译文用词差异处">差异标示：关</button>
+              <button type="button" id="btnFontToggle" class="tool-btn" title="切换衬线书宋与无衬线黑体">字体：衬线</button>
+              <div class="seg-group" title="正文字号">
+                <button type="button" class="seg-btn" data-size="sm">小</button>
+                <button type="button" class="seg-btn active" data-size="md">中</button>
+                <button type="button" class="seg-btn" data-size="lg">大</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="context-box" id="psgContextBox">
+            <span class="context-label">前情与视角：</span>
+            <span id="psgContextText">—</span>
+          </div>
+
+          <div class="glossary-bar" id="psgGlossaryBar">
+            <span class="glossary-label">本段统一专有名词：</span>
+            <div id="psgGlossaryList" class="glossary-chips"></div>
+          </div>
+        </div>
+
+        <!-- Error / Empty Banner -->
+        <div id="arenaAlert" class="alert-box hidden"></div>
+
+        <!-- Synchronized Comparison Surface -->
+        <div id="comparisonSurface" class="comparison-surface layout-stacked">
+          <div class="line-eval-banner">
+            <span>除底部整段盲评外，也可点击任意段落左上角的 <strong>+ 点评此段</strong> 单独标记某一句的优劣（选填）</span>
+          </div>
+          <div class="col-headers" id="colHeaders">
+            <div class="col-hdr col-hdr-num">#</div>
+            <div class="col-hdr col-hdr-ja">日文原文</div>
+            <div class="col-hdr col-hdr-a">
+              <span>译文 A</span>
+              <span id="revealBadgeA" class="reveal-pill hidden"></span>
+            </div>
+            <div class="col-hdr col-hdr-b">
+              <span>译文 B</span>
+              <span id="revealBadgeB" class="reveal-pill hidden"></span>
+            </div>
+          </div>
+          <div id="paragraphRows" class="paragraph-rows"></div>
+        </div>
+
+        <!-- Sticky Bottom Voting & Post-Vote Reveal Bar -->
+        <div class="vote-dock" id="voteDock">
+          <!-- State A: Pre-vote -->
+          <div id="voteFormArea" class="vote-form-area">
+            <div class="mobile-dock-aux">
+              <button type="button" id="btnToggleMobileReason" class="btn-ghost btn-xs mobile-reason-toggle">
+                + 选填评判理由
+              </button>
+              <button type="button" id="btnSkipMatchMobile" class="btn-ghost btn-xs mobile-skip-inline">跳过此题</button>
+            </div>
+            <div class="reason-row" id="reasonDrawer">
+              <div class="quick-tags" id="quickReasonTags">
+                <button type="button" class="tag-chip" data-tag="文笔更自然流畅">文笔更自然流畅</button>
+                <button type="button" class="tag-chip" data-tag="角色台词更有神韵">角色台词更有神韵</button>
+                <button type="button" class="tag-chip" data-tag="原文语义细节更准">原文语义细节更准</button>
+                <button type="button" class="tag-chip" data-tag="另一版翻译腔较重">另一版翻译腔较重</button>
+                <button type="button" class="tag-chip" data-tag="另一版有人称/语境误判">另一版有人称/语境误判</button>
+              </div>
+              <input
+                type="text"
+                id="voteReasonInput"
+                class="reason-input"
+                maxlength="500"
+                placeholder="选填理由：说说哪一版处理得更好，或哪一句有硬伤…"
+              />
+            </div>
+            <div class="vote-buttons-row">
+              <button type="button" class="vote-btn vote-left" data-outcome="left">
+                <span class="vote-key">1</span>
+                <span class="vote-label-full">译文 A 更好</span>
+                <span class="vote-label-short">A 更好</span>
+              </button>
+              <button type="button" class="vote-btn vote-tie" data-outcome="tie">
+                <span class="vote-key">2</span>
+                <span class="vote-label-full">两者差不多</span>
+                <span class="vote-label-short">差不多</span>
+              </button>
+              <button type="button" class="vote-btn vote-right" data-outcome="right">
+                <span class="vote-key">3</span>
+                <span class="vote-label-full">译文 B 更好</span>
+                <span class="vote-label-short">B 更好</span>
+              </button>
+              <button type="button" id="btnSkipMatch" class="btn-ghost btn-sm skip-btn" title="不计票换下一道题">跳过此题</button>
+            </div>
+          </div>
+
+          <!-- State B: Post-vote Instant Identity Reveal -->
+          <div id="voteRevealArea" class="vote-reveal-area hidden">
+            <div class="reveal-summary-grid">
+              <div id="revealCardLeft" class="reveal-card">
+                <div class="reveal-side-label">译文 A 身份</div>
+                <div class="reveal-name" id="revealNameLeft">—</div>
+                <div class="reveal-meta" id="revealMetaLeft">—</div>
+              </div>
+              <div class="reveal-vs-center" id="revealOutcomeLabel">已记录评判</div>
+              <div id="revealCardRight" class="reveal-card">
+                <div class="reveal-side-label">译文 B 身份</div>
+                <div class="reveal-name" id="revealNameRight">—</div>
+                <div class="reveal-meta" id="revealMetaRight">—</div>
+              </div>
+            </div>
+            <div class="reveal-actions">
+              <button type="button" id="btnNextMatch" class="btn-primary">下一批段落<span class="hide-on-mobile"> (Enter)</span></button>
+              <button type="button" id="btnFinishFromReveal" class="btn-secondary">结束本轮并查看统计</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LEADERBOARD -->
+    <section id="tab-leaderboard" class="tab-panel">
+      <div class="section-header-row">
+        <div>
+          <h2>综合排名（Bradley-Terry 评分）</h2>
+          <p class="section-desc">
+            基于 Davidson-Bradley-Terry 最大似然估计全局拟合（含平局建模与 95% 置信区间，基准锚定 1500 分，不受投票先后顺序影响）。
+          </p>
+        </div>
+        <div class="lb-stats-pills">
+          <div class="stat-box">
+            <span class="stat-label">累计盲评票数</span>
+            <strong id="lbStatVotes">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">参与标注者</span>
+            <strong id="lbStatUsers">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">评测题库</span>
+            <strong id="lbStatPassages">200</strong>
+          </div>
+          <a id="lbHfLink" class="btn-outline btn-sm" href="https://huggingface.co/datasets/CjangCjengh/lightnovel-translation-arena" target="_blank" rel="noopener">
+            Hugging Face 数据集 ↗
+          </a>
+        </div>
+      </div>
+
+      <!-- Pooled Category Reference Cards -->
+      <div id="categorySummaryGrid" class="category-summary-grid"></div>
+
+      <!-- Filter Tabs for Leaderboard -->
+      <div class="lb-filter-bar">
+        <div class="seg-group">
+          <button type="button" class="seg-btn active" data-lb-filter="all">全部参评对象</button>
+          <button type="button" class="seg-btn" data-lb-filter="flagship">旗舰 AI</button>
+          <button type="button" class="seg-btn" data-lb-filter="local">本地专模</button>
+          <button type="button" class="seg-btn" data-lb-filter="tw_translator">台版译者</button>
+        </div>
+        <button type="button" id="btnRefreshLb" class="btn-ghost btn-sm">刷新榜单</button>
+      </div>
+
+      <div class="table-card">
+        <table class="lb-table">
+          <thead>
+            <tr>
+              <th style="width:60px">排名</th>
+              <th>模型 / 台版译者</th>
+              <th>类别</th>
+              <th>BT 评分 (95% CI)</th>
+              <th>胜 / 平 / 负</th>
+              <th>得分率</th>
+              <th>覆盖题数</th>
+            </tr>
+          </thead>
+          <tbody id="lbTableBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Head-to-Head Win Rate Matrix -->
+      <div class="h2h-section">
+        <h3>两两直接交手记录（胜率矩阵）</h3>
+        <p class="section-desc">行对列的直接盲评得分率（胜计 1，平局计 0.5；仅展示场次较多的主要参评对象）。</p>
+        <div id="h2hContainer" class="table-card h2h-scroll"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: EXTERNAL USER AGENT SUBMISSION -->
+    <section id="tab-agent" class="tab-panel">
+      <div class="agent-grid">
+        <div class="card">
+          <h2>使用你自己的 AI Agent 提交译文</h2>
+          <p class="section-desc">
+            登记你的模型型号与思考强度后，系统会生成一段简短引导 Prompt。把它直接复制给你的 Agent（如 Claude Code、Codex、Cursor、Cline 等），Agent 会自动访问接口读取详细规范、专有名词表并分批拉取题目完成翻译。
+          </p>
+          <ul class="feature-list">
+            <li><strong>自由决定题数</strong>：不一定跑满全部题目，你的 Agent 想跑几题就跑几题，且天然支持断点续传。</li>
+            <li><strong>专有名词对齐</strong>：接口自动向 Agent 下发每道题核对无误的台版专有名词表与前情视角说明。</li>
+            <li><strong>审核后入池</strong>：提交的译文先通过自动格式/简繁/假名校验并进入审核池，审核通过后即加入盲测与排行榜。</li>
+          </ul>
+
+          <form id="agentRegisterForm" class="form-stack">
+            <div class="form-row">
+              <label for="agNickname">提交者昵称</label>
+              <input type="text" id="agNickname" required maxlength="40" placeholder="请输入你的昵称" />
+            </div>
+            <div class="form-row-2col">
+              <div class="form-row">
+                <label for="agModelName">模型型号</label>
+                <input type="text" id="agModelName" required maxlength="80" placeholder="例如：claude-3-7-sonnet / gpt-4o / deepseek-r1" />
+              </div>
+              <div class="form-row">
+                <label for="agEffort">思考强度 (Reasoning Effort)</label>
+                <input type="text" id="agEffort" required maxlength="32" list="effortSuggestions" placeholder="例如：high / xhigh / max / medium" />
+                <datalist id="effortSuggestions">
+                  <option value="low"></option>
+                  <option value="medium"></option>
+                  <option value="high"></option>
+                  <option value="xhigh"></option>
+                  <option value="max"></option>
+                  <option value="ultra"></option>
+                  <option value="none"></option>
+                </datalist>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="agNotes">补充说明（选填）</label>
+              <input type="text" id="agNotes" maxlength="300" placeholder="选填：调用框架或参数说明" />
+            </div>
+            <button type="submit" class="btn-primary">登记并生成 Agent 专用 Prompt</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>复制给你的 Agent 的引导 Prompt</h3>
+          <div id="agentPromptPlaceholder" class="empty-hint">
+            在左侧填写模型型号与思考强度并点击生成后，这里会显示可直接复制给 Agent 的指令。
+          </div>
+          <div id="agentPromptResult" class="hidden">
+            <div class="token-banner">
+              <span>专属提交凭证：</span>
+              <code id="agTokenCode"></code>
+            </div>
+            <textarea id="agPromptTextarea" class="prompt-box" rows="7" readonly></textarea>
+            <div class="prompt-actions">
+              <button type="button" id="btnCopyAgentPrompt" class="btn-primary btn-sm">一键复制 Prompt</button>
+              <a id="agGuidePreviewLink" href="#" target="_blank" rel="noopener" class="btn-outline btn-sm">预览 Agent 看到的接口规范文档 ↗</a>
+            </div>
+          </div>
+
+          <hr class="divider" />
+
+          <h3>查询已登记任务的提交与审核进度</h3>
+          <div class="status-lookup-row">
+            <input type="text" id="agLookupToken" placeholder="粘贴 lna_sub_ 开头的提交凭证…" />
+            <button type="button" id="btnCheckAgStatus" class="btn-secondary btn-sm">查询进度</button>
+          </div>
+          <div id="agStatusOutput" class="ag-status-output"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ADMIN REVIEW & HF SYNC -->
+    <section id="tab-admin" class="tab-panel">
+      <div class="card admin-auth-bar">
+        <div class="admin-auth-row">
+          <div>
+            <h2>审核池与 Hugging Face 同步管理</h2>
+            <p class="section-desc">审核外部 Agent 提交的译文（支持逐段对照检查后并入盲测池），并管理开源数据集自动/手动同步。</p>
+          </div>
+          <div class="admin-key-box">
+            <input type="password" id="adminTokenInput" placeholder="输入管理员密钥" />
+            <button type="button" id="btnAdminLogin" class="btn-primary btn-sm">验证加载</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="adminContent" class="hidden">
+        <div class="admin-grid">
+          <div class="card">
+            <div class="card-hdr-flex">
+              <h3>外部 Agent 提交审核队列</h3>
+              <button type="button" id="btnAdminRefresh" class="btn-ghost btn-sm">刷新列表</button>
+            </div>
+            <div id="adminSubmissionsList" class="admin-sub-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hdr-flex">
+              <h3>Hugging Face 数据集同步</h3>
+              <button type="button" id="btnTriggerHfSync" class="btn-primary btn-sm">立即同步至 HF</button>
+            </div>
+            <p class="section-desc">系统已配置每 6 小时自动执行一次 Cron 增量同步，也可在此随时手动推送最新盲评数据。</p>
+            <div id="adminSyncLogs" class="sync-log-list"></div>
+          </div>
+        </div>
+
+        <!-- Detailed Submission Inspector -->
+        <div id="adminSubmissionDetail" class="card hidden" style="margin-top:16px"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL 1: ANNOTATOR IDENTITY & RECOVERY CODE -->
+  <div id="modalAnnotator" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-hdr">
+        <h3>设置标注者 ID</h3>
+        <button type="button" class="modal-close" data-close-modal="modalAnnotator">✕</button>
+      </div>
+      <p class="modal-desc">
+        盲评记录同步至开源数据集时会附上你的昵称 ID。无需注册账号密码——创建昵称后浏览器会自动保存一串<strong>恢复码</strong>，换设备时凭恢复码即可找回同一身份。
+      </p>
+
+      <div id="currentIdentityBox" class="identity-current hidden">
+        <div>当前昵称：<strong id="curIdNickname"></strong>（已评 <span id="curIdVotes">0</span> 题）</div>
+        <div class="recovery-row">
+          <span>你的专属恢复码：</span>
+          <code id="curIdCode"></code>
+          <button type="button" id="btnCopyRecoveryCode" class="btn-outline btn-xs">复制备份</button>
+        </div>
+      </div>
+
+      <div class="identity-tabs">
+        <form id="formNewAnnotator" class="form-stack">
+          <h4>创建新昵称 ID</h4>
+          <div class="input-inline">
+            <input type="text" id="inputNewNickname" maxlength="32" required placeholder="输入你的昵称（如：轻小说读者A）" />
+            <button type="submit" class="btn-primary">保存开始</button>
+          </div>
+        </form>
+
+        <div class="or-sep">或者凭恢复码找回已有身份</div>
+
+        <form id="formRecoverAnnotator" class="form-stack">
+          <div class="input-inline">
+            <input type="text" id="inputRecoveryCode" placeholder="粘贴 lna_id_ 开头的恢复码" required />
+            <button type="submit" class="btn-secondary">恢复身份</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: SESSION SUMMARY REPORT -->
+  <div id="modalSessionSummary" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>本轮盲评统计结果</h3>
+        <button type="button" class="modal-close" data-close-modal="modalSessionSummary">✕</button>
+      </div>
+      <div id="sessionSummaryBody" class="session-summary-body"></div>
+      <div class="modal-ftr">
+        <button type="button" id="btnStartNewSession" class="btn-primary">开启新一轮盲评</button>
+        <button type="button" class="btn-outline" data-close-modal="modalSessionSummary">返回继续当前轮次</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

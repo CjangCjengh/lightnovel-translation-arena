@@ -1,0 +1,32 @@
+[
+  {
+    "id": "model:example-flagship",
+    "display_name": "Example Flagship (high)",
+    "model_name": "example-flagship",
+    "reasoning_effort": "high",
+    "slug": "example-flagship",
+    "expected_count": 200,
+    "model_tier": "flagship",
+    "in_default_pool": 1
+  },
+  {
+    "id": "model:sakura-14b-qwen3-v2.0beta1",
+    "display_name": "Sakura-14B-Qwen3-v2.0beta1",
+    "model_name": "Sakura-14B-Qwen3-v2.0beta1",
+    "reasoning_effort": "BF16",
+    "slug": "sakura-14b-qwen3-v2.0beta1",
+    "expected_count": 200,
+    "model_tier": "local",
+    "in_default_pool": 0
+  },
+  {
+    "id": "model:sakura-32b-qwen2beta-v0.9.1-q4km",
+    "display_name": "Sakura-32B-Qwen2beta-v0.9.1 (Q4_K_M)",
+    "model_name": "Sakura-32B-Qwen2beta-v0.9.1",
+    "reasoning_effort": "Q4_K_M",
+    "slug": "sakura-32b-qwen2beta-v0.9.1-q4km",
+    "expected_count": 200,
+    "model_tier": "local",
+    "in_default_pool": 0
+  }
+]
