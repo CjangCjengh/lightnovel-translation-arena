@@ -1,4 +1,5 @@
-import { ParticipantRow, PassageRow } from './types';
+import type { ParticipantRow, PassageRow } from './types';
+import type { HeadToHeadCell } from './rating';
 
 export interface SampledMatch {
   passage: PassageRow;
@@ -21,6 +22,49 @@ function weightedChoice<T>(items: T[], weights: number[]): T {
     if (r <= 0) return items[i];
   }
   return items[items.length - 1];
+}
+
+interface PairCandidate {
+  a: ParticipantRow;
+  b: ParticipantRow;
+  shared: PassageRow[];
+  weight: number;
+}
+
+const RECENT_DRAWS = 4;
+
+function pairKey(a: string, b: string): string {
+  return JSON.stringify(a < b ? [a, b] : [b, a]);
+}
+
+function choosePair(
+  candidates: PairCandidate[],
+  headToHead: HeadToHeadCell[],
+  recent: { left_participant_id: string; right_participant_id: string }[]
+): PairCandidate {
+  if (candidates.length === 1) return candidates[0];
+  const totals = new Map(headToHead.map((cell) => [pairKey(cell.a, cell.b), cell.total]));
+  const keys = candidates.map(({ a, b }) => pairKey(a.id, b.id));
+  const counts = keys.map((key) => totals.get(key) ?? 0);
+  const mean = counts.reduce((sum, n) => sum + n, 0) / counts.length;
+
+  // Include skipped draws in the short cooldown, never in the global vote totals.
+  const appearances = new Map<string, number>();
+  const recentKeys = recent.map(({ left_participant_id: a, right_participant_id: b }) => {
+    for (const id of [a, b]) appearances.set(id, (appearances.get(id) ?? 0) + 1);
+    return pairKey(a, b);
+  });
+
+  const exposure = (p: ParticipantRow) => p.kind === 'model' ? (appearances.get(p.id) ?? 0) : 0;
+  const weights = candidates.map(({ a, b, weight }, i) => {
+    // Two prior votes smooth cold starts. Bound the adjustment so older pairs stay in rotation.
+    const rarity = Math.max(0.5, Math.min(2, Math.sqrt((mean + 2) / (counts[i] + 2))));
+    const last = recentKeys.indexOf(keys[i]);
+    const cooldown = last < 0 ? 1 : (last + 1) / (RECENT_DRAWS + 1);
+    const variety = 1 / Math.sqrt((1 + exposure(a)) * (1 + exposure(b)));
+    return weight * rarity * cooldown * variety;
+  });
+  return weightedChoice(candidates, weights);
 }
 
 function pickBestPassageForPair(
@@ -53,32 +97,41 @@ export async function sampleBlindMatch(
   sessionId: string,
   selectedIds: string[] | null
 ): Promise<{ match?: SampledMatch; error?: string }> {
-  const [{ results: allParticipants }, { results: allPassages }, { results: transPairs }, { results: seenRows }] =
-    await Promise.all([
-      db.prepare(`SELECT * FROM participants WHERE active = 1`).all<ParticipantRow>(),
-      db.prepare(`SELECT * FROM passages ORDER BY sort_order ASC`).all<PassageRow>(),
-      db.prepare(`SELECT passage_id, participant_id FROM translations`).all<{ passage_id: string; participant_id: string }>(),
-      db
-        .prepare(
-          `SELECT passage_id, left_participant_id, right_participant_id, session_id, status
-           FROM match_assignments
-           WHERE annotator_id = ? AND status = 'voted'`
-        )
-        .bind(annotatorId)
-        .all<{
-          passage_id: string;
-          left_participant_id: string;
-          right_participant_id: string;
-          session_id: string;
-          status: string;
-        }>(),
-    ]);
+  const [
+    { results: allParticipants },
+    { results: allPassages },
+    { results: transPairs },
+    { results: seenRows },
+    meta,
+    { results: recent },
+  ] = await Promise.all([
+    db.prepare(`SELECT * FROM participants WHERE active = 1`).all<ParticipantRow>(),
+    db.prepare(`SELECT * FROM passages ORDER BY sort_order ASC`).all<PassageRow>(),
+    db.prepare(`SELECT passage_id, participant_id FROM translations`).all<{ passage_id: string; participant_id: string }>(),
+    db
+      .prepare(
+        `SELECT passage_id, left_participant_id, right_participant_id, session_id
+         FROM match_assignments
+         WHERE annotator_id = ? AND status = 'voted'`
+      )
+      .bind(annotatorId)
+      .all<{
+        passage_id: string;
+        left_participant_id: string;
+        right_participant_id: string;
+        session_id: string;
+      }>(),
+    // Ratings already aggregate completed votes in both orientations after each vote.
+    db.prepare(`SELECT value_json FROM system_kv WHERE key = 'leaderboard_meta'`).first<{ value_json: string }>(),
+    db.prepare(
+      `SELECT left_participant_id, right_participant_id FROM match_assignments
+       WHERE session_id = ? AND annotator_id = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`
+    ).bind(sessionId, annotatorId, RECENT_DRAWS).all<{ left_participant_id: string; right_participant_id: string }>(),
+  ]);
 
   const activeById = new Map<string, ParticipantRow>();
   for (const p of allParticipants) activeById.set(p.id, p);
-
-  const passageById = new Map<string, PassageRow>();
-  for (const psg of allPassages) passageById.set(psg.id, psg);
 
   const passageAvail = new Map<string, Set<string>>();
   for (const tp of transPairs) {
@@ -106,9 +159,7 @@ export async function sampleBlindMatch(
   }
 
   const isCustom = Array.isArray(selectedIds) && selectedIds.length > 0;
-  let chosenPassage: PassageRow | null = null;
-  let pA: ParticipantRow | null = null;
-  let pB: ParticipantRow | null = null;
+  const candidates: PairCandidate[] = [];
 
   if (isCustom) {
     const allowedList = Array.from(new Set(selectedIds!.filter((id) => activeById.has(id)))).map(
@@ -119,7 +170,6 @@ export async function sampleBlindMatch(
     }
 
     // Build all valid participant pairs among selected participants that share >= 1 passage
-    const validPairs: Array<{ c1: ParticipantRow; c2: ParticipantRow; shared: PassageRow[]; weight: number }> = [];
     for (let i = 0; i < allowedList.length; i++) {
       for (let j = i + 1; j < allowedList.length; j++) {
         const c1 = allowedList[i];
@@ -136,12 +186,12 @@ export async function sampleBlindMatch(
           const isTwPair = c1.kind !== c2.kind;
           // Balance pair selection so 50-passage models aren't drowned out by 200-passage models unless exhausted
           const w = (hasUnseenSess ? 1.0 : 0.2) * (isTwPair ? 1.25 : 1.0);
-          validPairs.push({ c1, c2, shared, weight: w });
+          candidates.push({ a: c1, b: c2, shared, weight: w });
         }
       }
     }
 
-    if (validPairs.length === 0) {
+    if (candidates.length === 0) {
       const onlyTw = allowedList.every((p) => p.kind === 'tw_translator');
       if (onlyTw) {
         return {
@@ -151,21 +201,6 @@ export async function sampleBlindMatch(
       }
       return { error: '当前勾选的组合暂无共同覆盖的题目，请增加勾选的模型或译者。' };
     }
-
-    const pickedPair = weightedChoice(
-      validPairs,
-      validPairs.map((x) => x.weight)
-    );
-    pA = pickedPair.c1;
-    pB = pickedPair.c2;
-    chosenPassage = pickBestPassageForPair(
-      pickedPair.shared,
-      pA.id,
-      pB.id,
-      seenPassagesAllTime,
-      seenPassagesSession,
-      seenExactPairs
-    );
   } else {
     // DEFAULT SMART MODE:
     // 50% 'tw_vs_ai', 50% 'ai_vs_ai'
@@ -202,38 +237,19 @@ export async function sampleBlindMatch(
         const twPsgs = twPassagesMap.get(chosenTw.id)!;
 
         // Participant-first model selection among models sharing >= 1 passage with chosenTw
-        const modelCands: Array<{ model: ParticipantRow; shared: PassageRow[]; weight: number }> = [];
         for (const m of allModels) {
           const shared = twPsgs.filter((psg) => passageAvail.get(psg.id)?.has(m.id));
           if (shared.length > 0) {
             const hasFresh = shared.some((psg) => !seenPassagesSession.has(psg.id));
             const explore = 1.0 / Math.sqrt(1 + m.matches_count * 0.06);
-            modelCands.push({ model: m, shared, weight: (hasFresh ? 1.0 : 0.25) * explore });
+            candidates.push({ a: chosenTw, b: m, shared, weight: (hasFresh ? 1.0 : 0.25) * explore });
           }
-        }
-
-        if (modelCands.length > 0) {
-          const pickedM = weightedChoice(
-            modelCands,
-            modelCands.map((x) => x.weight)
-          );
-          pA = chosenTw;
-          pB = pickedM.model;
-          chosenPassage = pickBestPassageForPair(
-            pickedM.shared,
-            pA.id,
-            pB.id,
-            seenPassagesAllTime,
-            seenPassagesSession,
-            seenExactPairs
-          );
         }
       }
     }
 
     // 50% AI vs AI (participant-pair-first so 50-passage models & 200-passage models both get balanced play!)
-    if (!chosenPassage || !pA || !pB) {
-      const modelPairs: Array<{ m1: ParticipantRow; m2: ParticipantRow; shared: PassageRow[]; weight: number }> = [];
+    if (candidates.length === 0) {
       for (let i = 0; i < allModels.length; i++) {
         for (let j = i + 1; j < allModels.length; j++) {
           const m1 = allModels[i];
@@ -247,44 +263,33 @@ export async function sampleBlindMatch(
           }
           if (shared.length > 0) {
             const hasFresh = shared.some((psg) => !seenPassagesSession.has(psg.id));
-            const explore = 1.0 / Math.sqrt(1 + Math.min(m1.matches_count, m2.matches_count) * 0.06);
             // Slight log bonus for larger shared pool without starving 50-passage pairs
             const poolFactor = 1.0 + 0.15 * Math.log2(Math.max(1, shared.length / 50));
-            modelPairs.push({ m1, m2, shared, weight: (hasFresh ? 1.0 : 0.2) * explore * poolFactor });
+            candidates.push({ a: m1, b: m2, shared, weight: (hasFresh ? 1.0 : 0.2) * poolFactor });
           }
         }
       }
 
-      if (modelPairs.length === 0) {
+      if (candidates.length === 0) {
         return { error: '题库中暂无足够模型译文可供抽取。' };
       }
-
-      const picked = weightedChoice(
-        modelPairs,
-        modelPairs.map((x) => x.weight)
-      );
-      pA = picked.m1;
-      pB = picked.m2;
-      chosenPassage = pickBestPassageForPair(
-        picked.shared,
-        pA.id,
-        pB.id,
-        seenPassagesAllTime,
-        seenPassagesSession,
-        seenExactPairs
-      );
     }
   }
 
+  const history = meta ? JSON.parse(meta.value_json).headToHead : undefined;
+  const { a, b, shared } = choosePair(candidates, Array.isArray(history) ? history : [], recent);
+  const chosenPassage = pickBestPassageForPair(
+    shared, a.id, b.id, seenPassagesAllTime, seenPassagesSession, seenExactPairs
+  );
   // Randomize Left vs Right 50/50 to prevent position bias
-  const [leftP, rightP] = Math.random() < 0.5 ? [pA!, pB!] : [pB!, pA!];
+  const [leftP, rightP] = Math.random() < 0.5 ? [a, b] : [b, a];
 
   const { results: trRows } = await db
     .prepare(
       `SELECT participant_id, zh_paragraphs_json FROM translations
        WHERE passage_id = ? AND participant_id IN (?, ?)`
     )
-    .bind(chosenPassage!.id, leftP.id, rightP.id)
+    .bind(chosenPassage.id, leftP.id, rightP.id)
     .all<{ participant_id: string; zh_paragraphs_json: string }>();
 
   const trMap = new Map<string, string[]>();
@@ -300,7 +305,7 @@ export async function sampleBlindMatch(
 
   return {
     match: {
-      passage: chosenPassage!,
+      passage: chosenPassage,
       leftParticipant: leftP,
       rightParticipant: rightP,
       leftParagraphs,
