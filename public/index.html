@@ -491,10 +491,8 @@
       <!-- Mode B: Personal Translator Self-Nomination (Original + Own Translation) -->
       <div id="submitPanelHuman" class="agent-grid hidden">
         <div class="card">
-          <h2>个人译者自荐新书入库</h2>
-          <p class="section-desc">
-            上传同一卷（或同一完整章节）的日文原文与本人译文，支持 <code>.txt</code> 与 <code>.epub</code>；所有图片与排版在浏览器本地自动剥离，仅上传纯文本供后台抽段评测。
-          </p>
+          <h2>个人译者自荐新书</h2>
+          <p class="section-desc">上传日文原文与本人译文（支持 .txt / .epub）。</p>
 
           <form id="humanContributeForm" class="form-stack" style="margin-top:14px">
             <div class="form-row-2col">
@@ -532,24 +530,14 @@
               </div>
             </div>
 
-            <div class="form-row">
-              <label for="hcScopeNote">范围与译名说明（选填）</label>
-              <input type="text" id="hcScopeNote" maxlength="500" placeholder="如：第1卷全本 / 第1-3章 / 主要专有名词对照" />
-            </div>
-
-            <label class="confirm-chk-row">
-              <input type="checkbox" id="hcHumanConfirm" required />
-              <span>确认所传译文为本人人工翻译（非 AI 直出稿）</span>
-            </label>
-
             <button type="submit" id="btnSubmitHumanContrib" class="btn-primary">提交新书与译文</button>
           </form>
         </div>
 
         <div class="card">
-          <h3>本地提取纯文本预览</h3>
+          <h3>文本提取预览</h3>
           <div id="hcPreviewPlaceholder" class="empty-hint">
-            选择原文与译文文件后，这里会实时显示提取字数与开头片段，便于确认无乱码或注音残留。
+            选择文件后在此预览开头片段。
           </div>
           <div id="hcPreviewBox" class="hc-preview-grid hidden">
             <div>

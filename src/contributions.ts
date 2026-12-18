@@ -166,16 +166,12 @@ export async function handlePublicContributeRoutes(
     const scopeNote = body.scope_note ? String(body.scope_note).trim().slice(0, 500) : null;
     const jaFilename = String(body.ja_filename ?? 'ja.txt').trim().slice(0, 160) || 'ja.txt';
     const zhFilename = String(body.zh_filename ?? 'zh.txt').trim().slice(0, 160) || 'zh.txt';
-    const humanConfirmed = body.human_confirmed === true;
 
     if (!nickname) {
       return jsonResp({ error: '请填写译者署名（昵称）' }, 400);
     }
     if (seriesJa.length < 2 || seriesJa.length > 120) {
       return jsonResp({ error: '请填写有效的日文书名（2–120 字）' }, 400);
-    }
-    if (!humanConfirmed) {
-      return jsonResp({ error: '请勾选确认译文为本人人工翻译' }, 400);
     }
 
     const parsedUrl = normalizeOptionalUrl(String(body.bookwalker_url ?? ''));

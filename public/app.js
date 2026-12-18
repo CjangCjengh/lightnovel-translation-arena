@@ -2079,8 +2079,6 @@
     const series_ja = document.getElementById('hcSeriesJa').value.trim();
     const title_zh = document.getElementById('hcTitleZh').value.trim();
     const bookwalker_url = document.getElementById('hcSourceUrl').value.trim();
-    const scope_note = document.getElementById('hcScopeNote').value.trim();
-    const human_confirmed = document.getElementById('hcHumanConfirm').checked;
 
     const btn = document.getElementById('btnSubmitHumanContrib');
     btn.disabled = true;
@@ -2095,8 +2093,6 @@
           series_ja,
           title_zh,
           bookwalker_url,
-          scope_note,
-          human_confirmed,
           ja_filename: ja.filename,
           zh_filename: zh.filename,
           ja_text: ja.text,
