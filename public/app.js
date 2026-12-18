@@ -21,6 +21,8 @@
     participants: [],
     arenaBooks: [], // [{ series_ja, title_zh, search_aliases, translators_text, passage_count }]
     selectedIds: [], // empty = default smart mode
+    draftSelectedIds: new Set(),
+    participantQuery: '',
     selectedBooks: [], // empty = all books; array of series_ja
     draftSelectedBooks: new Set(),
     arenaBookQuery: '',
@@ -183,6 +185,7 @@
     } catch {
       state.selectedIds = [];
     }
+    state.draftSelectedIds = new Set(state.selectedIds);
 
     try {
       const savedBooks = JSON.parse(localStorage.getItem(STORAGE_KEYS.selectedBooks) || '[]');
@@ -308,6 +311,22 @@
     return parts.every((tok) => hay.includes(tok));
   }
 
+  function matchesParticipantQuery(p, rawQuery) {
+    const q = (rawQuery || '').trim().toLowerCase();
+    if (!q) return true;
+    const tierTxt =
+      p.kind === 'tw_translator'
+        ? '台版官翻 台版译者'
+        : p.model_tier === 'local'
+          ? '本地专模 轻量'
+          : p.model_tier === 'community'
+            ? '社区模型'
+            : '旗舰 ai';
+    const hay = `${p.display_name || ''} ${p.model_name || ''} ${p.reasoning_effort || ''} ${p.translator_name || ''} ${p.submitter_name || ''} ${tierTxt}`.toLowerCase();
+    const parts = q.split(/\s+/).filter(Boolean);
+    return parts.every((tok) => hay.includes(tok));
+  }
+
   async function loadParticipants() {
     const data = await apiFetch('/api/participants');
     state.participants = data.participants || [];
@@ -315,6 +334,7 @@
 
     const validSet = new Set(state.participants.map((p) => p.id));
     state.selectedIds = state.selectedIds.filter((id) => validSet.has(id));
+    state.draftSelectedIds = new Set(state.selectedIds);
 
     if (state.arenaBooks.length > 0) {
       const validBookSet = new Set(state.arenaBooks.map((b) => b.series_ja));
@@ -367,10 +387,10 @@
     if (filtered.length === 0) {
       listBox.innerHTML = `
         <div class="empty-hint" style="grid-column:1/-1;padding:18px">
-          <div>当前 200 题中尚未收录与「<strong>${escapeHtml(q)}</strong>」匹配的作品。</div>
+          <div>当前题库未收录「<strong>${escapeHtml(q)}</strong>」</div>
           <div style="margin-top:8px">
             <button type="button" id="btnEmptyJumpSuggest" class="btn-outline btn-xs link-accent-btn">
-              去 1,108 部平行语料库中搜索并提名「${escapeHtml(q)}」 ↗
+              去语料书目搜索并提名 ↗
             </button>
           </div>
         </div>
@@ -417,34 +437,78 @@
     const modelsBox = document.getElementById('filterListModels');
     const localBox = document.getElementById('filterListLocalModels');
     const twBox = document.getElementById('filterListTw');
+    const barBox = document.getElementById('selectedParticipantsBar');
 
-    const selSet = new Set(state.selectedIds);
+    const pMap = new Map(state.participants.map((p) => [p.id, p]));
+    const draftArr = Array.from(state.draftSelectedIds)
+      .map((id) => pMap.get(id))
+      .filter(Boolean);
+
+    if (barBox) {
+      if (draftArr.length > 0) {
+        barBox.classList.remove('hidden');
+        barBox.innerHTML =
+          `<span class="selected-books-summary">已选 ${draftArr.length} 项：</span>` +
+          draftArr
+            .map(
+              (p) =>
+                `<button type="button" class="selected-book-pill" data-remove-participant="${escapeHtml(p.id)}" title="点击移除">
+                  <span>${escapeHtml(p.display_name)}</span><span>✕</span>
+                </button>`
+            )
+            .join('');
+        barBox.querySelectorAll('[data-remove-participant]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.draftSelectedIds.delete(btn.dataset.removeParticipant);
+            renderFilterCheckboxes();
+          });
+        });
+      } else {
+        barBox.classList.add('hidden');
+        barBox.innerHTML = '';
+      }
+    }
+
+    const q = state.participantQuery.trim();
     const makeItem = (p) => `
       <label class="chk-item">
         <span class="chk-item-left">
-          <input type="checkbox" class="participant-chk" value="${escapeHtml(p.id)}" ${selSet.has(p.id) ? 'checked' : ''} />
+          <input type="checkbox" class="participant-chk" value="${escapeHtml(p.id)}" ${state.draftSelectedIds.has(p.id) ? 'checked' : ''} />
           <span>${escapeHtml(p.display_name)}</span>
         </span>
         <span class="chk-count">${p.passage_count}题</span>
       </label>
     `;
+    const emptyNote = '<div style="font-size:12px;color:var(--ink-muted);padding:4px 2px">无匹配项</div>';
 
-    modelsBox.innerHTML = state.participants
-      .filter((p) => p.kind === 'model' && p.model_tier !== 'local')
-      .map(makeItem)
-      .join('');
+    modelsBox.innerHTML =
+      state.participants
+        .filter((p) => p.kind === 'model' && p.model_tier !== 'local' && matchesParticipantQuery(p, q))
+        .map(makeItem)
+        .join('') || emptyNote;
+
     if (localBox) {
+      const allLocal = state.participants.filter((p) => p.kind === 'model' && p.model_tier === 'local');
       localBox.innerHTML =
-        state.participants
-          .filter((p) => p.kind === 'model' && p.model_tier === 'local')
-          .map(makeItem)
-          .join('') || '<div style="font-size:12px;color:var(--ink-muted)">暂无本地专模</div>';
+        allLocal.length === 0
+          ? '<div style="font-size:12px;color:var(--ink-muted)">暂无本地专模</div>'
+          : allLocal.filter((p) => matchesParticipantQuery(p, q)).map(makeItem).join('') || emptyNote;
     }
-    twBox.innerHTML = state.participants
-      .filter((p) => p.kind === 'tw_translator')
-      .sort((a, b) => (a.translator_name || a.display_name).localeCompare(b.translator_name || b.display_name, 'zh-CN'))
-      .map(makeItem)
-      .join('');
+
+    twBox.innerHTML =
+      state.participants
+        .filter((p) => p.kind === 'tw_translator' && matchesParticipantQuery(p, q))
+        .sort((a, b) => (a.translator_name || a.display_name).localeCompare(b.translator_name || b.display_name, 'zh-CN'))
+        .map(makeItem)
+        .join('') || `<div style="font-size:12px;color:var(--ink-muted);padding:4px 2px;grid-column:1/-1">无匹配译者</div>`;
+
+    document.querySelectorAll('#filterDrawer .participant-chk').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        if (chk.checked) state.draftSelectedIds.add(chk.value);
+        else state.draftSelectedIds.delete(chk.value);
+        renderFilterCheckboxes();
+      });
+    });
   }
 
   function renderFilterSummaryBanner() {
@@ -492,7 +556,7 @@
         .map((id) => state.participants.find((p) => p.id === id)?.display_name || id)
         .slice(0, 5);
       desc.textContent =
-        `仅在已勾选对象间盲抽：${names.join('、')}` +
+        `限定 ${names.join('、')}` +
         (state.selectedIds.length > 5 ? ` 等 ${state.selectedIds.length} 项` : '');
     } else {
       badge.textContent = '定向盲评';
@@ -607,7 +671,7 @@
     }
     if (badge) {
       if (cnt > 0) {
-        badge.textContent = `已记录 ${cnt} 处单段批注（将随整段评判一并提交）`;
+        badge.textContent = `已记录 ${cnt} 处单段批注`;
         badge.classList.remove('hidden');
       } else {
         badge.classList.add('hidden');
@@ -686,7 +750,7 @@
                 class="line-note-input"
                 maxlength="300"
                 value="${escapeHtml(curComment)}"
-                placeholder="选填：简述这一段好在哪或错在哪…"
+                placeholder="选填批注…"
               />
               <div class="line-note-btns">
                 <button type="button" class="btn-ghost btn-xs line-note-done">收起</button>
@@ -1287,13 +1351,13 @@
 
     const metaEl = document.getElementById('corpusResultMeta');
     const mineCount = books.filter((b) => b.my_voted).length;
-    metaEl.textContent = `当前筛选共 ${list.length} 部作品` + (mineCount > 0 ? `（你已提名 ${mineCount} 部）` : '');
+    metaEl.textContent = `共 ${list.length} 部` + (mineCount > 0 ? ` · 已提名 ${mineCount} 部` : '');
 
     const slice = list.slice(0, state.corpusVisibleCount);
     const listBox = document.getElementById('corpusBookList');
 
     if (slice.length === 0) {
-      listBox.innerHTML = `<div class="empty-hint" style="grid-column:1/-1">没有找到匹配的语料书目，可尝试换个关键词（如日文原名或译者名）或切换到「全部语料」。</div>`;
+      listBox.innerHTML = `<div class="empty-hint" style="grid-column:1/-1">无匹配书目</div>`;
     } else {
       listBox.innerHTML = slice
         .map((b) => {
@@ -1316,7 +1380,7 @@
                   maxlength="200"
                   data-note-series="${escapeHtml(b.series_ja)}"
                   value="${escapeHtml(b.my_note || '')}"
-                  placeholder="选填：推荐抽哪一卷 / 哪个名场面，或补充说明…"
+                  placeholder="选填：推荐卷数或片段"
                 />
                 <button type="button" class="btn-secondary btn-xs btn-save-book-note" data-save-note-series="${escapeHtml(b.series_ja)}">
                   保存附言
@@ -1404,7 +1468,7 @@
         item.my_note = res.note || '';
       }
       renderCorpusTab();
-      showToast(res.voted ? '已计入提名，可按需补充推荐卷数或片段' : '已取消该书提名');
+      showToast(res.voted ? '已提名' : '已取消提名');
     } catch (err) {
       showToast(err.message);
     }
@@ -1728,7 +1792,21 @@
     // Filter Drawers (Participants & Books)
     document.getElementById('btnToggleFilter').addEventListener('click', () => {
       document.getElementById('bookFilterDrawer').classList.add('hidden');
-      document.getElementById('filterDrawer').classList.toggle('hidden');
+      const drawer = document.getElementById('filterDrawer');
+      const opening = drawer.classList.contains('hidden');
+      if (opening) {
+        state.draftSelectedIds = new Set(state.selectedIds);
+        renderFilterCheckboxes();
+      }
+      drawer.classList.toggle('hidden');
+      if (opening) {
+        document.getElementById('participantSearchInput').focus();
+      }
+    });
+
+    document.getElementById('participantSearchInput').addEventListener('input', (ev) => {
+      state.participantQuery = ev.target.value;
+      renderFilterCheckboxes();
     });
 
     document.getElementById('btnToggleBookFilter').addEventListener('click', () => {
@@ -1755,10 +1833,6 @@
         const preset = btn.dataset.bookPreset;
         if (preset === 'clear') {
           state.draftSelectedBooks.clear();
-        } else if (preset === 'multi') {
-          state.draftSelectedBooks = new Set(
-            state.arenaBooks.filter((b) => b.passage_count >= 2).map((b) => b.series_ja)
-          );
         } else if (preset === 'match-all') {
           const q = state.arenaBookQuery.trim();
           state.arenaBooks
@@ -1814,20 +1888,34 @@
     document.querySelectorAll('[data-filter-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const preset = btn.dataset.filterPreset;
-        document.querySelectorAll('.participant-chk').forEach((chk) => {
-          const p = state.participants.find((x) => x.id === chk.value);
-          if (!p) return;
-          if (preset === 'clear') chk.checked = false;
-          else if (preset === 'flagship-models') chk.checked = p.kind === 'model' && p.model_tier !== 'local';
-          else if (preset === 'local-models') chk.checked = p.kind === 'model' && p.model_tier === 'local';
-          else if (preset === 'all-tw') chk.checked = p.kind === 'tw_translator';
-          else if (preset === 'all') chk.checked = true;
-        });
+        if (preset === 'clear') {
+          state.draftSelectedIds.clear();
+        } else if (preset === 'flagship-models') {
+          state.draftSelectedIds = new Set(
+            state.participants.filter((p) => p.kind === 'model' && p.model_tier !== 'local').map((p) => p.id)
+          );
+        } else if (preset === 'local-models') {
+          state.draftSelectedIds = new Set(
+            state.participants.filter((p) => p.kind === 'model' && p.model_tier === 'local').map((p) => p.id)
+          );
+        } else if (preset === 'all-tw') {
+          state.draftSelectedIds = new Set(
+            state.participants.filter((p) => p.kind === 'tw_translator').map((p) => p.id)
+          );
+        } else if (preset === 'match-all') {
+          const q = state.participantQuery.trim();
+          state.participants
+            .filter((p) => matchesParticipantQuery(p, q))
+            .forEach((p) => state.draftSelectedIds.add(p.id));
+        } else if (preset === 'all') {
+          state.draftSelectedIds = new Set(state.participants.map((p) => p.id));
+        }
+        renderFilterCheckboxes();
       });
     });
 
     document.getElementById('btnApplyFilter').addEventListener('click', () => {
-      state.selectedIds = Array.from(document.querySelectorAll('.participant-chk:checked')).map((c) => c.value);
+      state.selectedIds = Array.from(state.draftSelectedIds);
       localStorage.setItem(STORAGE_KEYS.selectedIds, JSON.stringify(state.selectedIds));
       renderFilterSummaryBanner();
       document.getElementById('filterDrawer').classList.add('hidden');
@@ -1976,7 +2064,7 @@
       document.getElementById('psgIdTag').textContent = '待开始';
       document.getElementById('psgBookTitle').textContent = '设置昵称 ID 后即可开始盲评';
       document.getElementById('paragraphRows').innerHTML =
-        '<div style="padding:44px;text-align:center;color:var(--ink-secondary)">请先设置一个昵称 ID（右上角或弹窗），即可开始日文轻小说译文盲评对比。</div>';
+        '<div style="padding:44px;text-align:center;color:var(--ink-secondary)">设置昵称 ID 后即可开始盲评。</div>';
       openModal('modalAnnotator');
     }
   })();
