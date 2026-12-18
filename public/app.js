@@ -303,10 +303,16 @@
   }
 
   // --- Participants, Arena Books & Filter UI ---
+  function safeExternalUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    return /^https?:\/\//i.test(trimmed) ? escapeHtml(trimmed) : '';
+  }
+
   function matchesBookQuery(book, rawQuery) {
     const q = (rawQuery || '').trim().toLowerCase();
     if (!q) return true;
-    const hay = `${book.title_zh || ''} ${book.series_ja || ''} ${book.search_aliases || ''} ${book.translators_text || ''}`.toLowerCase();
+    const hay = `${book.title_zh || ''} ${book.series_ja || ''} ${book.search_aliases || ''} ${book.translators_text || ''} ${book.bookwalker_url || ''}`.toLowerCase();
     const parts = q.split(/\s+/).filter(Boolean);
     return parts.every((tok) => hay.includes(tok));
   }
@@ -1281,13 +1287,47 @@
     }
   }
 
+  function formatBookMetaLineHtml(b, verboseTranslator = false) {
+    const bwHref = safeExternalUrl(b.bookwalker_url);
+    const bwLinkHtml = bwHref
+      ? `<a class="bw-link" href="${bwHref}" target="_blank" rel="noopener noreferrer">BookWalker ↗</a>`
+      : '';
+    if (b.source === 'custom') {
+      return bwLinkHtml || '书单外提名';
+    }
+    const transPart = b.translators_text
+      ? verboseTranslator
+        ? ` · 台版译者：${escapeHtml(b.translators_text)}`
+        : ` · ${escapeHtml(b.translators_text)}`
+      : '';
+    return `平行语料 ${b.vol_count} 卷${transPart}${bwLinkHtml ? ` · ${bwLinkHtml}` : ''}`;
+  }
+
+  function openCustomBookForm(prefillTitle = '') {
+    const form = document.getElementById('customBookForm');
+    if (!form) return;
+    form.classList.remove('hidden');
+    const jaInput = document.getElementById('inputCustomBookJa');
+    const urlInput = document.getElementById('inputCustomBookUrl');
+    if (prefillTitle && jaInput && !jaInput.value.trim()) {
+      jaInput.value = prefillTitle;
+    }
+    if (jaInput && !jaInput.value.trim()) {
+      jaInput.focus();
+    } else if (urlInput) {
+      urlInput.focus();
+    }
+  }
+
   function renderCorpusTab() {
     const books = state.corpusBooks || [];
     const votedBooks = books
       .filter((b) => b.votes_count > 0)
       .sort((a, b) => b.votes_count - a.votes_count || b.vol_count - a.vol_count);
 
-    document.getElementById('bookStatCorpusTotal').textContent = String(books.length);
+    document.getElementById('bookStatCorpusTotal').textContent = String(
+      books.filter((b) => b.source !== 'custom').length
+    );
     document.getElementById('bookStatInArena').textContent = String(books.filter((b) => b.arena_count > 0).length);
     document.getElementById('bookStatVotedSeries').textContent = String(votedBooks.length);
 
@@ -1313,9 +1353,10 @@
                 <div style="min-width:0;flex:1">
                   <div class="corpus-title-row">
                     <span class="corpus-title-zh">${escapeHtml(b.title_zh)}</span>
+                    ${b.source === 'custom' ? `<span class="corpus-badge-custom">书单外</span>` : ''}
                     ${b.arena_count > 0 ? `<span class="corpus-badge-arena">已在题库 ${b.arena_count} 题</span>` : ''}
                   </div>
-                  <div class="corpus-meta-line">平行语料 ${b.vol_count} 卷${b.translators_text ? ` · ${escapeHtml(b.translators_text)}` : ''}</div>
+                  <div class="corpus-meta-line">${formatBookMetaLineHtml(b, false)}</div>
                   ${notePreview}
                 </div>
               </div>
@@ -1336,6 +1377,7 @@
     // 2. Filter & Sort Main Corpus List
     let list = books.filter((b) => {
       if (state.corpusFilter === 'unadded' && b.arena_count > 0) return false;
+      if (state.corpusFilter === 'custom' && b.source !== 'custom') return false;
       if (state.corpusFilter === 'in_arena' && b.arena_count === 0) return false;
       if (state.corpusFilter === 'mine' && !b.my_voted) return false;
       return matchesBookQuery(b, state.corpusQuery);
@@ -1357,7 +1399,19 @@
     const listBox = document.getElementById('corpusBookList');
 
     if (slice.length === 0) {
-      listBox.innerHTML = `<div class="empty-hint" style="grid-column:1/-1">无匹配书目</div>`;
+      listBox.innerHTML = `
+        <div class="empty-hint" style="grid-column:1/-1">
+          <div>无匹配书目</div>
+          <div style="margin-top:8px">
+            <button type="button" id="btnEmptyOpenCustomBook" class="btn-outline btn-xs link-accent-btn">
+              + 提名书单外新书
+            </button>
+          </div>
+        </div>
+      `;
+      document.getElementById('btnEmptyOpenCustomBook')?.addEventListener('click', () => {
+        openCustomBookForm(state.corpusQuery.trim());
+      });
     } else {
       listBox.innerHTML = slice
         .map((b) => {
@@ -1395,11 +1449,12 @@
                 <div class="corpus-card-info">
                   <div class="corpus-title-row">
                     <span class="corpus-title-zh">${escapeHtml(b.title_zh)}</span>
+                    ${b.source === 'custom' ? `<span class="corpus-badge-custom">书单外</span>` : ''}
                     ${b.arena_count > 0 ? `<span class="corpus-badge-arena">已在题库 ${b.arena_count} 题</span>` : ''}
                   </div>
                   ${showJa ? `<div class="corpus-title-ja">${escapeHtml(b.series_ja)}</div>` : ''}
                   <div class="corpus-meta-line">
-                    平行语料 ${b.vol_count} 卷${b.translators_text ? ` · 台版译者：${escapeHtml(b.translators_text)}` : ''}
+                    ${formatBookMetaLineHtml(b, true)}
                   </div>
                   ${otherNotes ? `<div class="corpus-notes-list">${otherNotes}</div>` : ''}
                 </div>
@@ -1461,16 +1516,76 @@
         method: 'POST',
         body: JSON.stringify({ series_ja: seriesJa, action: 'toggle' }),
       });
-      const item = state.corpusBooks.find((b) => b.series_ja === seriesJa);
-      if (item) {
-        item.my_voted = res.voted;
-        item.votes_count = res.votes_count;
-        item.my_note = res.note || '';
+      if (res.removed_custom) {
+        state.corpusBooks = state.corpusBooks.filter((b) => b.series_ja !== seriesJa);
+      } else {
+        const item = state.corpusBooks.find((b) => b.series_ja === seriesJa);
+        if (item) {
+          item.my_voted = res.voted;
+          item.votes_count = res.votes_count;
+          item.my_note = res.note || '';
+        }
       }
       renderCorpusTab();
       showToast(res.voted ? '已提名' : '已取消提名');
     } catch (err) {
       showToast(err.message);
+    }
+  }
+
+  async function handleCustomBookSubmit(ev) {
+    ev.preventDefault();
+    const jaInput = document.getElementById('inputCustomBookJa');
+    const urlInput = document.getElementById('inputCustomBookUrl');
+    const btn = document.getElementById('btnSubmitCustomBook');
+    const series_ja = jaInput.value.trim();
+    const bookwalker_url = urlInput.value.trim();
+    if (!series_ja || !bookwalker_url) return;
+
+    btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/books/custom', {
+        method: 'POST',
+        body: JSON.stringify({ series_ja, bookwalker_url }),
+      });
+
+      jaInput.value = '';
+      urlInput.value = '';
+      document.getElementById('customBookForm').classList.add('hidden');
+
+      if (res.created) {
+        state.corpusBooks.unshift({
+          series_ja: res.series_ja,
+          title_zh: res.title_zh,
+          search_aliases: '',
+          vol_count: 0,
+          translators_text: '',
+          source: 'custom',
+          bookwalker_url: res.bookwalker_url,
+          arena_count: 0,
+          votes_count: res.votes_count,
+          my_voted: true,
+          my_note: '',
+          notes: [],
+        });
+        if (state.corpusFilter === 'in_arena') {
+          state.corpusFilter = 'unadded';
+          document.querySelectorAll('[data-corpus-filter]').forEach((b) => {
+            b.classList.toggle('active', b.dataset.corpusFilter === 'unadded');
+          });
+        }
+        state.corpusQuery = '';
+        document.getElementById('corpusSearchInput').value = '';
+        renderCorpusTab();
+        showToast('已提交书单外新书提名');
+      } else {
+        await loadCorpusCatalog(true);
+        showToast('书单中已有该作，已直接为你计票');
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -1633,24 +1748,60 @@
           bList.length === 0
             ? '<div class="empty-hint">暂无读者书籍提名记录</div>'
             : bList
-                .map(
-                  (b, i) => `
+                .map((b, i) => {
+                  const isCustom = b.source === 'custom';
+                  const bwHref = safeExternalUrl(b.bookwalker_url);
+                  const bwLink = bwHref
+                    ? `<a class="bw-link" href="${bwHref}" target="_blank" rel="noopener noreferrer">BookWalker ↗</a>`
+                    : '';
+                  const metaTxt = isCustom
+                    ? `书单外提名${bwLink ? ` · ${bwLink}` : ''}`
+                    : `平行语料 ${b.vol_count} 卷 · 当前题库 ${b.arena_count} 题${
+                        b.translators_text ? ` · 译者：${escapeHtml(b.translators_text)}` : ''
+                      }${bwLink ? ` · ${bwLink}` : ''}`;
+                  const titleTxt =
+                    b.title_zh && b.title_zh !== b.series_ja
+                      ? `《${escapeHtml(b.title_zh)}》 <span style="color:var(--ink-secondary);font-weight:400">（${escapeHtml(b.series_ja)}）</span>`
+                      : `《${escapeHtml(b.series_ja)}》`;
+                  return `
                   <div class="admin-sub-item">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                      <div>
-                        <strong>#${i + 1} 《${escapeHtml(b.title_zh)}》</strong>
-                        <span style="color:var(--ink-secondary)">（${escapeHtml(b.series_ja)}）</span>
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                        <strong>#${i + 1} ${titleTxt}</strong>
+                        ${isCustom ? `<span class="corpus-badge-custom">书单外</span>` : ''}
                       </div>
-                      <span class="badge-mode custom">▲ ${b.votes_count} 票</span>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span class="badge-mode custom">▲ ${b.votes_count} 票</span>
+                        ${
+                          isCustom
+                            ? `<button type="button" class="btn-ghost btn-xs" style="color:var(--danger)" data-del-custom-series="${escapeHtml(b.series_ja)}">删除</button>`
+                            : ''
+                        }
+                      </div>
                     </div>
-                    <div style="margin-top:4px;color:var(--ink-secondary)">
-                      平行语料 ${b.vol_count} 卷 · 当前题库 ${b.arena_count} 题${b.translators_text ? ` · 译者：${escapeHtml(b.translators_text)}` : ''}
-                    </div>
+                    <div style="margin-top:4px;color:var(--ink-secondary)">${metaTxt}</div>
                     ${b.notes_summary ? `<div style="margin-top:6px;color:var(--ink)">💬 ${escapeHtml(b.notes_summary)}</div>` : ''}
                   </div>
-                `
-                )
+                `;
+                })
                 .join('');
+
+        bookSugBox.querySelectorAll('[data-del-custom-series]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const sJa = btn.dataset.delCustomSeries;
+            try {
+              await apiFetch('/api/admin/custom-book/delete', {
+                method: 'POST',
+                body: JSON.stringify({ series_ja: sJa }),
+              });
+              showToast('已删除该书单外提名');
+              state.corpusLoaded = false;
+              loadAdminOverview();
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        });
       }
     } catch (err) {
       showToast(err.message);
@@ -1861,6 +2012,17 @@
       state.corpusVisibleCount = state.corpusPageSize;
       renderCorpusTab();
     });
+
+    document.getElementById('btnToggleCustomBookForm').addEventListener('click', () => {
+      const form = document.getElementById('customBookForm');
+      if (form.classList.contains('hidden')) {
+        openCustomBookForm(state.corpusQuery.trim());
+      } else {
+        form.classList.add('hidden');
+      }
+    });
+
+    document.getElementById('customBookForm').addEventListener('submit', handleCustomBookSubmit);
 
     document.querySelectorAll('[data-corpus-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {

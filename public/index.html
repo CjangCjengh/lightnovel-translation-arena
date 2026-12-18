@@ -317,7 +317,7 @@
       <div class="section-header-row">
         <div>
           <h2>提名想评测的轻小说作品</h2>
-          <p class="section-desc">以下书目均已有中日平行语料，高票作品将优先抽段入库。</p>
+          <p class="section-desc">可从已有平行语料书单投票，或填写日文名与 BookWalker 链接提名书单外作品。</p>
         </div>
         <div class="lb-stats-pills">
           <div class="stat-box">
@@ -346,16 +346,39 @@
       <!-- Corpus Catalog Search & Browse -->
       <div class="card corpus-browser-card">
         <div class="corpus-toolbar">
-          <input
-            type="text"
-            id="corpusSearchInput"
-            class="corpus-search-input"
-            placeholder="搜索书名（支持中文、日文）"
-          />
+          <div class="corpus-search-row">
+            <input
+              type="text"
+              id="corpusSearchInput"
+              class="corpus-search-input"
+              placeholder="搜索书名（支持中文、日文）"
+            />
+            <button type="button" id="btnToggleCustomBookForm" class="btn-outline btn-sm corpus-add-btn">
+              + 提名书单外新书
+            </button>
+          </div>
+          <form id="customBookForm" class="custom-book-form hidden">
+            <input
+              type="text"
+              id="inputCustomBookJa"
+              maxlength="120"
+              required
+              placeholder="日文书名"
+            />
+            <input
+              type="text"
+              id="inputCustomBookUrl"
+              maxlength="300"
+              required
+              placeholder="BookWalker 链接（bookwalker.jp / bookwalker.com.tw）"
+            />
+            <button type="submit" id="btnSubmitCustomBook" class="btn-primary btn-sm">提交提名</button>
+          </form>
           <div class="corpus-controls-row">
             <div class="seg-group">
-              <button type="button" class="seg-btn active" data-corpus-filter="unadded">待收录作品</button>
-              <button type="button" class="seg-btn" data-corpus-filter="all">全部语料</button>
+              <button type="button" class="seg-btn active" data-corpus-filter="unadded">待收录</button>
+              <button type="button" class="seg-btn" data-corpus-filter="custom">书单外</button>
+              <button type="button" class="seg-btn" data-corpus-filter="all">全部</button>
               <button type="button" class="seg-btn" data-corpus-filter="mine">我的提名</button>
               <button type="button" class="seg-btn" data-corpus-filter="in_arena">已在题库</button>
             </div>

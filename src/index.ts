@@ -113,6 +113,46 @@ function checkAdminAuth(req: Request, env: Env): boolean {
   return Boolean(expected && token && token === expected);
 }
 
+function normalizeBookWalkerUrl(rawInput: string): { url: string; canonicalKey: string } | { error: string } {
+  let s = (rawInput || '').trim();
+  if (!s) {
+    return { error: '请填写 BookWalker 链接' };
+  }
+  if (!/^https?:\/\//i.test(s)) {
+    s = `https://${s}`;
+  }
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return { error: 'BookWalker 链接格式无效' };
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    return { error: 'BookWalker 链接协议无效' };
+  }
+  u.protocol = 'https:';
+  const host = u.hostname.toLowerCase();
+  const isBw =
+    host === 'bookwalker.jp' ||
+    host.endsWith('.bookwalker.jp') ||
+    host === 'bookwalker.com.tw' ||
+    host.endsWith('.bookwalker.com.tw');
+  if (!isBw) {
+    return { error: '仅支持 bookwalker.jp 或 bookwalker.com.tw 链接' };
+  }
+  const cleanPath = u.pathname.replace(/\/+$/, '');
+  if (!cleanPath || cleanPath.length < 2) {
+    return { error: '请填写具体书籍或系列页面的 BookWalker 链接' };
+  }
+  const fullUrl = u.toString();
+  if (fullUrl.length > 300) {
+    return { error: '链接长度超出限制' };
+  }
+  const lowerPath = cleanPath.toLowerCase();
+  const canonicalKey = lowerPath.startsWith('/search') ? `${host}${lowerPath}${u.search}` : `${host}${lowerPath}`;
+  return { url: fullUrl, canonicalKey };
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
@@ -276,6 +316,8 @@ export default {
                     cs.search_aliases,
                     cs.vol_count,
                     cs.translators_text,
+                    cs.source,
+                    cs.bookwalker_url,
                     COALESCE(ap.arena_count, 0) AS arena_count,
                     COALESCE(bv.votes_count, 0) AS votes_count,
                     bv.last_voted_at
@@ -295,6 +337,8 @@ export default {
             search_aliases: string;
             vol_count: number;
             translators_text: string;
+            source: string | null;
+            bookwalker_url: string | null;
             arena_count: number;
             votes_count: number;
             last_voted_at: string | null;
@@ -336,6 +380,8 @@ export default {
           search_aliases: r.search_aliases,
           vol_count: r.vol_count,
           translators_text: r.translators_text,
+          source: r.source || 'corpus',
+          bookwalker_url: r.bookwalker_url || null,
           arena_count: r.arena_count,
           votes_count: r.votes_count,
           my_voted: myMap.has(r.series_ja),
@@ -344,7 +390,8 @@ export default {
         }));
 
         return jsonResp({
-          total_corpus_books: books.length,
+          total_corpus_books: books.filter((b) => b.source !== 'custom').length,
+          custom_books_count: books.filter((b) => b.source === 'custom').length,
           in_arena_books: books.filter((b) => b.arena_count > 0).length,
           books,
         });
@@ -366,11 +413,11 @@ export default {
           return jsonResp({ error: '请选择要提名的书籍' }, 400);
         }
 
-        const existsRow = await env.DB.prepare(`SELECT series_ja FROM corpus_series WHERE series_ja = ?`)
+        const existsRow = await env.DB.prepare(`SELECT series_ja, source FROM corpus_series WHERE series_ja = ?`)
           .bind(seriesJa)
-          .first<{ series_ja: string }>();
+          .first<{ series_ja: string; source: string | null }>();
         if (!existsRow) {
-          return jsonResp({ error: '所选书目不在平行语料清单中' }, 404);
+          return jsonResp({ error: '所选书目不存在' }, 404);
         }
 
         const existingVote = await env.DB.prepare(
@@ -429,12 +476,159 @@ export default {
           .bind(seriesJa)
           .first<{ cnt: number }>();
 
+        const votesCount = cntRow?.cnt ?? 0;
+        let removedCustom = false;
+        if (!voted && votesCount === 0 && existsRow.source === 'custom') {
+          await env.DB.prepare(
+            `DELETE FROM corpus_series
+             WHERE series_ja = ? AND source = 'custom'
+               AND NOT EXISTS (SELECT 1 FROM book_suggestion_votes WHERE series_ja = ?)`
+          )
+            .bind(seriesJa, seriesJa)
+            .run();
+          removedCustom = true;
+        }
+
         return jsonResp({
           ok: true,
           series_ja: seriesJa,
           voted,
           note: savedNote ?? '',
-          votes_count: cntRow?.cnt ?? 0,
+          votes_count: votesCount,
+          removed_custom: removedCustom,
+        });
+      }
+
+      if (path === '/api/books/custom' && req.method === 'POST') {
+        const voter = await getVoterIdentity(req, env.DB);
+        if (!voter) {
+          return jsonResp({ error: '缺少投票会话标识，请刷新页面后重试' }, 400);
+        }
+
+        const body = (await req.json()) as Record<string, unknown>;
+        const rawJa = String(body.series_ja ?? '')
+          .replace(/[\r\n\t]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const cleanedJa = rawJa.replace(/^[《『「【]+|[》』」】]+$/g, '').trim();
+        if (cleanedJa.length < 2 || cleanedJa.length > 120) {
+          return jsonResp({ error: '请填写有效的日文书名（2–120 字）' }, 400);
+        }
+
+        const bw = normalizeBookWalkerUrl(String(body.bookwalker_url ?? ''));
+        if ('error' in bw) {
+          return jsonResp({ error: bw.error }, 400);
+        }
+
+        const nfkcJa = cleanedJa.normalize('NFKC').trim();
+        let matchedRow = await env.DB.prepare(
+          `SELECT series_ja, title_zh, source, bookwalker_url
+           FROM corpus_series
+           WHERE LOWER(series_ja) IN (LOWER(?), LOWER(?))
+              OR LOWER(title_zh) IN (LOWER(?), LOWER(?))
+              OR bookwalker_url = ?
+           LIMIT 1`
+        )
+          .bind(cleanedJa, nfkcJa, cleanedJa, nfkcJa, bw.url)
+          .first<{ series_ja: string; title_zh: string; source: string | null; bookwalker_url: string | null }>();
+
+        if (!matchedRow) {
+          const { results: customRows } = await env.DB.prepare(
+            `SELECT series_ja, title_zh, source, bookwalker_url
+             FROM corpus_series
+             WHERE bookwalker_url IS NOT NULL`
+          ).all<{ series_ja: string; title_zh: string; source: string | null; bookwalker_url: string | null }>();
+          for (const cr of customRows) {
+            if (!cr.bookwalker_url) continue;
+            const parsed = normalizeBookWalkerUrl(cr.bookwalker_url);
+            if (!('error' in parsed) && parsed.canonicalKey === bw.canonicalKey) {
+              matchedRow = cr;
+              break;
+            }
+          }
+        }
+
+        const now = new Date().toISOString();
+
+        if (matchedRow) {
+          if (!matchedRow.bookwalker_url) {
+            await env.DB.prepare(`UPDATE corpus_series SET bookwalker_url = ? WHERE series_ja = ?`)
+              .bind(bw.url, matchedRow.series_ja)
+              .run();
+          }
+
+          const existingVote = await env.DB.prepare(
+            `SELECT id FROM book_suggestion_votes WHERE series_ja = ? AND voter_key = ?`
+          )
+            .bind(matchedRow.series_ja, voter.voterKey)
+            .first<{ id: string }>();
+
+          if (!existingVote) {
+            await env.DB.prepare(
+              `INSERT INTO book_suggestion_votes
+               (id, series_ja, voter_key, annotator_id, voter_nickname, note, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
+            )
+              .bind(crypto.randomUUID(), matchedRow.series_ja, voter.voterKey, voter.annotatorId, voter.nickname, now, now)
+              .run();
+          }
+
+          const cntRow = await env.DB.prepare(
+            `SELECT COUNT(*) AS cnt FROM book_suggestion_votes WHERE series_ja = ?`
+          )
+            .bind(matchedRow.series_ja)
+            .first<{ cnt: number }>();
+
+          return jsonResp({
+            ok: true,
+            created: false,
+            existed: true,
+            series_ja: matchedRow.series_ja,
+            title_zh: matchedRow.title_zh,
+            source: matchedRow.source || 'corpus',
+            bookwalker_url: matchedRow.bookwalker_url || bw.url,
+            voted: true,
+            votes_count: cntRow?.cnt ?? 1,
+          });
+        }
+
+        const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+        const quotaRow = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM book_suggestion_votes bv
+           JOIN corpus_series cs ON cs.series_ja = bv.series_ja
+           WHERE bv.voter_key = ? AND cs.source = 'custom' AND bv.created_at > ?`
+        )
+          .bind(voter.voterKey, since24h)
+          .first<{ cnt: number }>();
+
+        if ((quotaRow?.cnt ?? 0) >= 20) {
+          return jsonResp({ error: '单日提名书单外新书数量已达上限' }, 429);
+        }
+
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO corpus_series
+             (series_ja, title_zh, search_aliases, vol_count, translators_text, source, bookwalker_url, created_at)
+             VALUES (?, ?, '', 0, '', 'custom', ?, ?)`
+          ).bind(cleanedJa, cleanedJa, bw.url, now),
+          env.DB.prepare(
+            `INSERT INTO book_suggestion_votes
+             (id, series_ja, voter_key, annotator_id, voter_nickname, note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
+          ).bind(crypto.randomUUID(), cleanedJa, voter.voterKey, voter.annotatorId, voter.nickname, now, now),
+        ]);
+
+        return jsonResp({
+          ok: true,
+          created: true,
+          existed: false,
+          series_ja: cleanedJa,
+          title_zh: cleanedJa,
+          source: 'custom',
+          bookwalker_url: bw.url,
+          voted: true,
+          votes_count: 1,
         });
       }
 
@@ -877,6 +1071,8 @@ export default {
                       cs.title_zh,
                       cs.vol_count,
                       cs.translators_text,
+                      cs.source,
+                      cs.bookwalker_url,
                       COALESCE(ap.arena_count, 0) AS arena_count,
                       COUNT(bv.id) AS votes_count,
                       MAX(bv.updated_at) AS last_voted_at,
@@ -901,6 +1097,27 @@ export default {
             sync_logs: syncLogs,
             book_suggestions: bookSugRes.results || [],
           });
+        }
+
+        if (path === '/api/admin/custom-book/delete' && req.method === 'POST') {
+          const body = (await req.json()) as Record<string, unknown>;
+          const seriesJa = String(body.series_ja ?? '').trim();
+          if (!seriesJa) {
+            return jsonResp({ error: '缺少书名参数' }, 400);
+          }
+          const row = await env.DB.prepare(
+            `SELECT series_ja FROM corpus_series WHERE series_ja = ? AND source = 'custom'`
+          )
+            .bind(seriesJa)
+            .first<{ series_ja: string }>();
+          if (!row) {
+            return jsonResp({ error: '未找到该书单外提名记录' }, 404);
+          }
+          await env.DB.batch([
+            env.DB.prepare(`DELETE FROM book_suggestion_votes WHERE series_ja = ?`).bind(seriesJa),
+            env.DB.prepare(`DELETE FROM corpus_series WHERE series_ja = ? AND source = 'custom'`).bind(seriesJa),
+          ]);
+          return jsonResp({ ok: true, series_ja: seriesJa });
         }
 
         if (path.startsWith('/api/admin/submission/') && req.method === 'GET') {

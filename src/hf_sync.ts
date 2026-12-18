@@ -90,6 +90,7 @@ export async function syncArenaToHuggingFace(
         }>(),
         env.DB.prepare(
           `SELECT cs.series_ja, cs.title_zh, cs.vol_count, cs.translators_text,
+                  cs.source, cs.bookwalker_url,
                   COUNT(bv.id) AS votes_count, MAX(bv.updated_at) AS last_voted_at
            FROM book_suggestion_votes bv
            JOIN corpus_series cs ON cs.series_ja = bv.series_ja
@@ -101,6 +102,8 @@ export async function syncArenaToHuggingFace(
             title_zh: string;
             vol_count: number;
             translators_text: string;
+            source: string | null;
+            bookwalker_url: string | null;
             votes_count: number;
             last_voted_at: string;
           }>()
