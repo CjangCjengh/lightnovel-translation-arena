@@ -55,6 +55,15 @@ export interface PassageRow {
   created_at: string;
 }
 
+export interface CorpusSeriesRow {
+  series_ja: string;
+  title_zh: string;
+  search_aliases: string;
+  vol_count: number;
+  translators_text: string;
+  created_at: string;
+}
+
 export interface QCReport {
   passed: boolean;
   errors: string[];

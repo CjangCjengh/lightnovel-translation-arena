@@ -11,7 +11,7 @@ function jsonResp(data: unknown, status = 200): Response {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Annotator-Code, X-Admin-Token, X-Submission-Token',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Annotator-Code, X-Voter-Token, X-Admin-Token, X-Submission-Token',
     },
   });
 }
@@ -89,6 +89,22 @@ async function getAuthenticatedAnnotator(req: Request, db: D1Database) {
     .prepare(`SELECT id, nickname, votes_count, created_at FROM annotators WHERE recovery_code_hash = ?`)
     .bind(hash)
     .first<{ id: string; nickname: string; votes_count: number; created_at: string }>();
+}
+
+async function getVoterIdentity(
+  req: Request,
+  db: D1Database
+): Promise<{ voterKey: string; annotatorId: string | null; nickname: string | null } | null> {
+  const ann = await getAuthenticatedAnnotator(req, db);
+  if (ann) {
+    return { voterKey: `ann:${ann.id}`, annotatorId: ann.id, nickname: ann.nickname };
+  }
+  const rawToken = (req.headers.get('X-Voter-Token') || '').trim();
+  if (rawToken.length >= 12 && rawToken.length <= 96) {
+    const h = await sha256Hex(rawToken);
+    return { voterKey: `anon:${h.slice(0, 24)}`, annotatorId: null, nickname: null };
+  }
+  return null;
 }
 
 function checkAdminAuth(req: Request, env: Env): boolean {
@@ -178,13 +194,49 @@ export default {
         return jsonResp(ann);
       }
 
-      // --- Public Metadata & Participants List (for Filter UI & Leaderboard) ---
+      // --- Public Metadata, Arena Books & Participants List ---
       if (path === '/api/participants' && req.method === 'GET') {
-        const [{ results: participants }, { results: covRows }] = await Promise.all([
+        const [{ results: participants }, { results: covRows }, arenaBooksRes] = await Promise.all([
           env.DB.prepare(`SELECT * FROM participants WHERE active = 1 ORDER BY elo_rating DESC, display_name ASC`).all<ParticipantRow>(),
           env.DB.prepare(
             `SELECT participant_id, COUNT(*) AS passage_count FROM translations GROUP BY participant_id`
           ).all<{ participant_id: string; passage_count: number }>(),
+          env.DB.prepare(
+            `SELECT p.series_ja,
+                    COALESCE(cs.title_zh, MIN(p.series_zh)) AS title_zh,
+                    COALESCE(cs.search_aliases, '') AS search_aliases,
+                    COALESCE(cs.translators_text, '') AS translators_text,
+                    COUNT(*) AS passage_count,
+                    MIN(p.sort_order) AS first_sort_order
+             FROM passages p
+             LEFT JOIN corpus_series cs ON cs.series_ja = p.series_ja
+             GROUP BY p.series_ja
+             ORDER BY passage_count DESC, first_sort_order ASC`
+          )
+            .all<{
+              series_ja: string;
+              title_zh: string;
+              search_aliases: string;
+              translators_text: string;
+              passage_count: number;
+              first_sort_order: number;
+            }>()
+            .catch(() =>
+              env.DB.prepare(
+                `SELECT series_ja, MIN(series_zh) AS title_zh, '' AS search_aliases, '' AS translators_text,
+                        COUNT(*) AS passage_count, MIN(sort_order) AS first_sort_order
+                 FROM passages
+                 GROUP BY series_ja
+                 ORDER BY passage_count DESC, first_sort_order ASC`
+              ).all<{
+                series_ja: string;
+                title_zh: string;
+                search_aliases: string;
+                translators_text: string;
+                passage_count: number;
+                first_sort_order: number;
+              }>()
+            ),
         ]);
         const covMap = new Map<string, number>();
         for (const r of covRows) covMap.set(r.participant_id, r.passage_count);
@@ -204,6 +256,185 @@ export default {
             elo_rating: p.elo_rating,
             passage_count: covMap.get(p.id) ?? 0,
           })),
+          arena_books: (arenaBooksRes.results || []).map((b) => ({
+            series_ja: b.series_ja,
+            title_zh: b.title_zh,
+            search_aliases: b.search_aliases,
+            translators_text: b.translators_text,
+            passage_count: b.passage_count,
+          })),
+        });
+      }
+
+      // --- Parallel Corpus Book Catalog & Reader Nominations ---
+      if (path === '/api/books/catalog' && req.method === 'GET') {
+        const voter = await getVoterIdentity(req, env.DB);
+        const [{ results: catalogRows }, { results: noteRows }, myVoteRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT cs.series_ja,
+                    cs.title_zh,
+                    cs.search_aliases,
+                    cs.vol_count,
+                    cs.translators_text,
+                    COALESCE(ap.arena_count, 0) AS arena_count,
+                    COALESCE(bv.votes_count, 0) AS votes_count,
+                    bv.last_voted_at
+             FROM corpus_series cs
+             LEFT JOIN (
+               SELECT series_ja, COUNT(*) AS arena_count FROM passages GROUP BY series_ja
+             ) ap ON ap.series_ja = cs.series_ja
+             LEFT JOIN (
+               SELECT series_ja, COUNT(*) AS votes_count, MAX(updated_at) AS last_voted_at
+               FROM book_suggestion_votes
+               GROUP BY series_ja
+             ) bv ON bv.series_ja = cs.series_ja
+             ORDER BY COALESCE(bv.votes_count, 0) DESC, cs.vol_count DESC, cs.series_ja ASC`
+          ).all<{
+            series_ja: string;
+            title_zh: string;
+            search_aliases: string;
+            vol_count: number;
+            translators_text: string;
+            arena_count: number;
+            votes_count: number;
+            last_voted_at: string | null;
+          }>(),
+          env.DB.prepare(
+            `SELECT series_ja, voter_nickname, note, updated_at
+             FROM book_suggestion_votes
+             WHERE note IS NOT NULL AND TRIM(note) != ''
+             ORDER BY updated_at DESC
+             LIMIT 300`
+          ).all<{ series_ja: string; voter_nickname: string | null; note: string; updated_at: string }>(),
+          voter
+            ? env.DB.prepare(`SELECT series_ja, note FROM book_suggestion_votes WHERE voter_key = ?`)
+                .bind(voter.voterKey)
+                .all<{ series_ja: string; note: string | null }>()
+            : Promise.resolve({ results: [] as { series_ja: string; note: string | null }[] }),
+        ]);
+
+        const notesBySeries = new Map<string, Array<{ nickname: string | null; note: string; updated_at: string }>>();
+        for (const nr of noteRows) {
+          let arr = notesBySeries.get(nr.series_ja);
+          if (!arr) {
+            arr = [];
+            notesBySeries.set(nr.series_ja, arr);
+          }
+          if (arr.length < 4) {
+            arr.push({ nickname: nr.voter_nickname, note: nr.note, updated_at: nr.updated_at });
+          }
+        }
+
+        const myMap = new Map<string, string | null>();
+        for (const mv of myVoteRes.results || []) {
+          myMap.set(mv.series_ja, mv.note ?? null);
+        }
+
+        const books = catalogRows.map((r) => ({
+          series_ja: r.series_ja,
+          title_zh: r.title_zh,
+          search_aliases: r.search_aliases,
+          vol_count: r.vol_count,
+          translators_text: r.translators_text,
+          arena_count: r.arena_count,
+          votes_count: r.votes_count,
+          my_voted: myMap.has(r.series_ja),
+          my_note: myMap.get(r.series_ja) ?? '',
+          notes: notesBySeries.get(r.series_ja) ?? [],
+        }));
+
+        return jsonResp({
+          total_corpus_books: books.length,
+          in_arena_books: books.filter((b) => b.arena_count > 0).length,
+          books,
+        });
+      }
+
+      if (path === '/api/books/suggest' && req.method === 'POST') {
+        const voter = await getVoterIdentity(req, env.DB);
+        if (!voter) {
+          return jsonResp({ error: '缺少投票会话标识，请刷新页面后重试' }, 400);
+        }
+
+        const body = (await req.json()) as Record<string, unknown>;
+        const seriesJa = String(body.series_ja ?? '').trim();
+        const action = String(body.action ?? 'toggle').trim(); // 'toggle' | 'upvote' | 'unvote' | 'note'
+        const hasNoteField = Object.prototype.hasOwnProperty.call(body, 'note');
+        const cleanNote = body.note ? String(body.note).trim().slice(0, 200) : null;
+
+        if (!seriesJa) {
+          return jsonResp({ error: '请选择要提名的书籍' }, 400);
+        }
+
+        const existsRow = await env.DB.prepare(`SELECT series_ja FROM corpus_series WHERE series_ja = ?`)
+          .bind(seriesJa)
+          .first<{ series_ja: string }>();
+        if (!existsRow) {
+          return jsonResp({ error: '所选书目不在平行语料清单中' }, 404);
+        }
+
+        const existingVote = await env.DB.prepare(
+          `SELECT id, note FROM book_suggestion_votes WHERE series_ja = ? AND voter_key = ?`
+        )
+          .bind(seriesJa, voter.voterKey)
+          .first<{ id: string; note: string | null }>();
+
+        const now = new Date().toISOString();
+        let voted = false;
+        let savedNote: string | null = existingVote?.note ?? null;
+
+        if (action === 'unvote' || (action === 'toggle' && existingVote)) {
+          if (existingVote) {
+            await env.DB.prepare(`DELETE FROM book_suggestion_votes WHERE id = ?`).bind(existingVote.id).run();
+          }
+          voted = false;
+          savedNote = null;
+        } else {
+          voted = true;
+          savedNote = hasNoteField ? cleanNote : existingVote?.note ?? null;
+          if (existingVote) {
+            await env.DB.prepare(
+              `UPDATE book_suggestion_votes
+               SET annotator_id = COALESCE(?, annotator_id),
+                   voter_nickname = COALESCE(?, voter_nickname),
+                   note = ?,
+                   updated_at = ?
+               WHERE id = ?`
+            )
+              .bind(voter.annotatorId, voter.nickname, savedNote, now, existingVote.id)
+              .run();
+          } else {
+            await env.DB.prepare(
+              `INSERT INTO book_suggestion_votes
+               (id, series_ja, voter_key, annotator_id, voter_nickname, note, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+              .bind(
+                crypto.randomUUID(),
+                seriesJa,
+                voter.voterKey,
+                voter.annotatorId,
+                voter.nickname,
+                savedNote,
+                now,
+                now
+              )
+              .run();
+          }
+        }
+
+        const cntRow = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM book_suggestion_votes WHERE series_ja = ?`
+        )
+          .bind(seriesJa)
+          .first<{ cnt: number }>();
+
+        return jsonResp({
+          ok: true,
+          series_ja: seriesJa,
+          voted,
+          note: savedNote ?? '',
+          votes_count: cntRow?.cnt ?? 0,
         });
       }
 
@@ -293,8 +524,11 @@ export default {
         const selectedIds = Array.isArray(body.selected_participant_ids)
           ? (body.selected_participant_ids as unknown[]).map((x) => String(x))
           : null;
+        const selectedSeries = Array.isArray(body.selected_series)
+          ? (body.selected_series as unknown[]).map((x) => String(x))
+          : null;
 
-        const sampled = await sampleBlindMatch(env.DB, ann.id, sessionId, selectedIds);
+        const sampled = await sampleBlindMatch(env.DB, ann.id, sessionId, selectedIds, selectedSeries);
         if (sampled.error || !sampled.match) {
           return jsonResp({ error: sampled.error || '无法抽取题目' }, 400);
         }
@@ -328,6 +562,7 @@ export default {
           filter_mode: m.filterMode,
           passage: {
             id: m.passage.id,
+            series_ja: m.passage.series_ja,
             series_zh: m.passage.series_zh,
             volume_label: m.passage.volume_label,
             context_note: m.passage.context_note,
@@ -629,7 +864,7 @@ export default {
         }
 
         if (path === '/api/admin/overview' && req.method === 'GET') {
-          const [{ results: submissions }, { results: syncLogs }] = await Promise.all([
+          const [{ results: submissions }, { results: syncLogs }, bookSugRes] = await Promise.all([
             env.DB.prepare(
               `SELECT id, token_preview, submitter_nickname, model_name, reasoning_effort, notes,
                       status, submitted_count, valid_count, approved_participant_id, admin_note, created_at, updated_at
@@ -637,8 +872,35 @@ export default {
                ORDER BY updated_at DESC`
             ).all(),
             env.DB.prepare(`SELECT * FROM hf_sync_logs ORDER BY id DESC LIMIT 15`).all(),
+            env.DB.prepare(
+              `SELECT cs.series_ja,
+                      cs.title_zh,
+                      cs.vol_count,
+                      cs.translators_text,
+                      COALESCE(ap.arena_count, 0) AS arena_count,
+                      COUNT(bv.id) AS votes_count,
+                      MAX(bv.updated_at) AS last_voted_at,
+                      GROUP_CONCAT(
+                        CASE WHEN bv.note IS NOT NULL AND TRIM(bv.note) != ''
+                             THEN COALESCE(bv.voter_nickname, '匿名读者') || '：' || bv.note
+                             ELSE NULL END,
+                        ' ｜ '
+                      ) AS notes_summary
+               FROM book_suggestion_votes bv
+               JOIN corpus_series cs ON cs.series_ja = bv.series_ja
+               LEFT JOIN (SELECT series_ja, COUNT(*) AS arena_count FROM passages GROUP BY series_ja) ap
+                 ON ap.series_ja = cs.series_ja
+               GROUP BY cs.series_ja
+               ORDER BY votes_count DESC, last_voted_at DESC`
+            )
+              .all()
+              .catch(() => ({ results: [] })),
           ]);
-          return jsonResp({ submissions, sync_logs: syncLogs });
+          return jsonResp({
+            submissions,
+            sync_logs: syncLogs,
+            book_suggestions: bookSugRes.results || [],
+          });
         }
 
         if (path.startsWith('/api/admin/submission/') && req.method === 'GET') {

@@ -7,6 +7,8 @@
     layout: 'lna_layout_v2',
     quote: 'lna_quote_v1',
     selectedIds: 'lna_selected_ids_v1',
+    selectedBooks: 'lna_selected_books_v1',
+    voterToken: 'lna_voter_token_v1',
     lastSubToken: 'lna_last_sub_token_v1',
     sessionId: 'lna_session_id_v1',
     sessionCount: 'lna_session_count_v1',
@@ -17,7 +19,19 @@
     tab: 'arena',
     annotator: null, // { annotator_id, nickname, recovery_code, votes_count }
     participants: [],
+    arenaBooks: [], // [{ series_ja, title_zh, search_aliases, translators_text, passage_count }]
     selectedIds: [], // empty = default smart mode
+    selectedBooks: [], // empty = all books; array of series_ja
+    draftSelectedBooks: new Set(),
+    arenaBookQuery: '',
+    voterToken: '',
+    corpusBooks: [], // full 1,108 parallel corpus catalog
+    corpusLoaded: false,
+    corpusFilter: 'unadded', // 'unadded' | 'all' | 'mine' | 'in_arena'
+    corpusSort: 'votes', // 'votes' | 'vols' | 'title'
+    corpusQuery: '',
+    corpusPageSize: 48,
+    corpusVisibleCount: 48,
     sessionId: sessionStorage.getItem(STORAGE_KEYS.sessionId) || randomSessionId(),
     sessionCount: parseInt(sessionStorage.getItem(STORAGE_KEYS.sessionCount) || '0', 10) || 0,
     currentMatch: null, // { assignment_id, passage, left_paragraphs, right_paragraphs }
@@ -62,6 +76,9 @@
     const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
     if (state.annotator?.recovery_code) {
       headers['X-Annotator-Code'] = state.annotator.recovery_code;
+    }
+    if (state.voterToken) {
+      headers['X-Voter-Token'] = state.voterToken;
     }
     if (state.adminToken) {
       headers['X-Admin-Token'] = state.adminToken;
@@ -167,6 +184,21 @@
       state.selectedIds = [];
     }
 
+    try {
+      const savedBooks = JSON.parse(localStorage.getItem(STORAGE_KEYS.selectedBooks) || '[]');
+      if (Array.isArray(savedBooks)) state.selectedBooks = savedBooks;
+    } catch {
+      state.selectedBooks = [];
+    }
+    state.draftSelectedBooks = new Set(state.selectedBooks);
+
+    let vt = localStorage.getItem(STORAGE_KEYS.voterToken) || '';
+    if (!vt || vt.length < 16) {
+      vt = 'lna_vt_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(STORAGE_KEYS.voterToken, vt);
+    }
+    state.voterToken = vt;
+
     const lastSub = localStorage.getItem(STORAGE_KEYS.lastSubToken);
     if (lastSub) {
       document.getElementById('agLookupToken').value = lastSub;
@@ -267,15 +299,118 @@
     document.getElementById(id).classList.add('hidden');
   }
 
-  // --- Participants & Filter UI ---
+  // --- Participants, Arena Books & Filter UI ---
+  function matchesBookQuery(book, rawQuery) {
+    const q = (rawQuery || '').trim().toLowerCase();
+    if (!q) return true;
+    const hay = `${book.title_zh || ''} ${book.series_ja || ''} ${book.search_aliases || ''} ${book.translators_text || ''}`.toLowerCase();
+    const parts = q.split(/\s+/).filter(Boolean);
+    return parts.every((tok) => hay.includes(tok));
+  }
+
   async function loadParticipants() {
     const data = await apiFetch('/api/participants');
     state.participants = data.participants || [];
-    // Prune any invalid selectedIds
+    state.arenaBooks = data.arena_books || [];
+
     const validSet = new Set(state.participants.map((p) => p.id));
     state.selectedIds = state.selectedIds.filter((id) => validSet.has(id));
+
+    if (state.arenaBooks.length > 0) {
+      const validBookSet = new Set(state.arenaBooks.map((b) => b.series_ja));
+      state.selectedBooks = state.selectedBooks.filter((s) => validBookSet.has(s));
+    }
+    state.draftSelectedBooks = new Set(state.selectedBooks);
+
     renderFilterCheckboxes();
+    renderArenaBookFilter();
     renderFilterSummaryBanner();
+  }
+
+  function renderArenaBookFilter() {
+    const listBox = document.getElementById('filterListBooks');
+    const barBox = document.getElementById('selectedBooksBar');
+    if (!listBox || !barBox) return;
+
+    const bookMap = new Map(state.arenaBooks.map((b) => [b.series_ja, b]));
+    const draftArr = Array.from(state.draftSelectedBooks)
+      .map((s) => bookMap.get(s))
+      .filter(Boolean);
+
+    if (draftArr.length > 0) {
+      const totalPsgs = draftArr.reduce((acc, b) => acc + (b.passage_count || 0), 0);
+      barBox.classList.remove('hidden');
+      barBox.innerHTML =
+        `<span class="selected-books-summary">已选 ${draftArr.length} 部（共 ${totalPsgs} 题）：</span>` +
+        draftArr
+          .map(
+            (b) =>
+              `<button type="button" class="selected-book-pill" data-remove-book="${escapeHtml(b.series_ja)}" title="点击移除">
+                <span>${escapeHtml(b.title_zh)}</span><span>✕</span>
+              </button>`
+          )
+          .join('');
+      barBox.querySelectorAll('[data-remove-book]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.draftSelectedBooks.delete(btn.dataset.removeBook);
+          renderArenaBookFilter();
+        });
+      });
+    } else {
+      barBox.classList.add('hidden');
+      barBox.innerHTML = '';
+    }
+
+    const q = state.arenaBookQuery.trim();
+    const filtered = state.arenaBooks.filter((b) => matchesBookQuery(b, q));
+
+    if (filtered.length === 0) {
+      listBox.innerHTML = `
+        <div class="empty-hint" style="grid-column:1/-1;padding:18px">
+          <div>当前 200 题中尚未收录与「<strong>${escapeHtml(q)}</strong>」匹配的作品。</div>
+          <div style="margin-top:8px">
+            <button type="button" id="btnEmptyJumpSuggest" class="btn-outline btn-xs link-accent-btn">
+              去 1,108 部平行语料库中搜索并提名「${escapeHtml(q)}」 ↗
+            </button>
+          </div>
+        </div>
+      `;
+      const jumpBtn = document.getElementById('btnEmptyJumpSuggest');
+      if (jumpBtn) {
+        jumpBtn.addEventListener('click', () => jumpToBookSuggestions(q));
+      }
+      return;
+    }
+
+    listBox.innerHTML = filtered
+      .map((b) => {
+        const checked = state.draftSelectedBooks.has(b.series_ja);
+        const showJa = b.series_ja && b.series_ja !== b.title_zh;
+        const tip = [b.title_zh, showJa ? `日文原名：${b.series_ja}` : '', b.translators_text ? `台版译者：${b.translators_text}` : '']
+          .filter(Boolean)
+          .join('\n');
+        return `
+          <label class="chk-item book-chk-item" title="${escapeHtml(tip)}">
+            <span class="chk-item-left" style="align-items:flex-start;min-width:0">
+              <input type="checkbox" class="arena-book-chk" value="${escapeHtml(b.series_ja)}" ${checked ? 'checked' : ''} style="margin-top:3px" />
+              <span class="book-chk-titles">
+                <span class="book-chk-zh">${escapeHtml(b.title_zh)}</span>
+                ${showJa ? `<span class="book-chk-ja">${escapeHtml(b.series_ja)}</span>` : ''}
+              </span>
+            </span>
+            <span class="chk-count" style="flex-shrink:0">${b.passage_count}题</span>
+          </label>
+        `;
+      })
+      .join('');
+
+    listBox.querySelectorAll('.arena-book-chk').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        if (chk.checked) state.draftSelectedBooks.add(chk.value);
+        else state.draftSelectedBooks.delete(chk.value);
+        renderArenaBookFilter();
+      });
+    });
   }
 
   function renderFilterCheckboxes() {
@@ -315,11 +450,42 @@
   function renderFilterSummaryBanner() {
     const badge = document.getElementById('filterModeBadge');
     const desc = document.getElementById('filterModeDesc');
-    if (state.selectedIds.length === 0) {
+    const btnModel = document.getElementById('btnToggleFilter');
+    const btnBook = document.getElementById('btnToggleBookFilter');
+
+    const hasModels = state.selectedIds.length > 0;
+    const hasBooks = state.selectedBooks.length > 0;
+
+    if (btnBook) {
+      btnBook.textContent = hasBooks ? `自选书籍 (${state.selectedBooks.length})` : '自选书籍';
+      btnBook.classList.toggle('filter-active', hasBooks);
+    }
+    if (btnModel) {
+      btnModel.textContent = hasModels ? `自选模型 / 译者 (${state.selectedIds.length})` : '自选模型 / 译者';
+      btnModel.classList.toggle('filter-active', hasModels);
+    }
+
+    const bookMap = new Map(state.arenaBooks.map((b) => [b.series_ja, b]));
+    const pickedBookObjs = state.selectedBooks.map((s) => bookMap.get(s)).filter(Boolean);
+    const totalBookPsgs = pickedBookObjs.reduce((acc, b) => acc + (b.passage_count || 0), 0);
+    const sampleBookNames = pickedBookObjs
+      .slice(0, 3)
+      .map((b) => `《${b.title_zh}》`)
+      .join('、');
+    const bookSummaryTxt =
+      pickedBookObjs.length <= 3
+        ? `限定 ${sampleBookNames}（共 ${totalBookPsgs} 题）`
+        : `限定 ${sampleBookNames} 等 ${pickedBookObjs.length} 部作品（共 ${totalBookPsgs} 题）`;
+
+    if (!hasModels && !hasBooks) {
       badge.textContent = '默认抽样';
       badge.classList.remove('custom');
       desc.textContent = '50% 台版 vs 旗舰 AI · 50% 旗舰 AI 对战';
-    } else {
+    } else if (hasBooks && !hasModels) {
+      badge.textContent = `自选书籍 (${state.selectedBooks.length})`;
+      badge.classList.add('custom');
+      desc.textContent = `${bookSummaryTxt} · 50% 台版 vs 旗舰 AI / 50% 旗舰 AI 对战`;
+    } else if (!hasBooks && hasModels) {
       badge.textContent = `自选盲评 (${state.selectedIds.length})`;
       badge.classList.add('custom');
       const names = state.selectedIds
@@ -328,6 +494,15 @@
       desc.textContent =
         `仅在已勾选对象间盲抽：${names.join('、')}` +
         (state.selectedIds.length > 5 ? ` 等 ${state.selectedIds.length} 项` : '');
+    } else {
+      badge.textContent = '定向盲评';
+      badge.classList.add('custom');
+      const names = state.selectedIds
+        .map((id) => state.participants.find((p) => p.id === id)?.display_name || id)
+        .slice(0, 3);
+      desc.textContent =
+        `${bookSummaryTxt} × ${names.join('、')}` +
+        (state.selectedIds.length > 3 ? ` 等 ${state.selectedIds.length} 个模型/译者` : '');
     }
   }
 
@@ -365,6 +540,7 @@
         body: JSON.stringify({
           session_id: state.sessionId,
           selected_participant_ids: state.selectedIds.length > 0 ? state.selectedIds : null,
+          selected_series: state.selectedBooks.length > 0 ? state.selectedBooks : null,
         }),
       });
 
@@ -986,6 +1162,274 @@
     box.innerHTML = `<table class="h2h-table"><thead><tr><th>行 \\ 列</th>${headerCols}</tr></thead><tbody>${bodyRows}</tbody></table>`;
   }
 
+  // --- Parallel Corpus Book Suggestions / Wishlist ---
+  function switchTab(tabName) {
+    state.tab = tabName;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+    if (tabName === 'leaderboard') loadLeaderboard();
+    if (tabName === 'books') loadCorpusCatalog();
+    if (tabName === 'admin' && state.adminToken) loadAdminOverview();
+  }
+
+  function jumpToBookSuggestions(prefillQuery = '') {
+    document.getElementById('bookFilterDrawer')?.classList.add('hidden');
+    if (prefillQuery) {
+      state.corpusQuery = prefillQuery;
+      state.corpusFilter = 'all';
+      const inp = document.getElementById('corpusSearchInput');
+      if (inp) inp.value = prefillQuery;
+      document.querySelectorAll('[data-corpus-filter]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.corpusFilter === 'all');
+      });
+    }
+    state.corpusVisibleCount = state.corpusPageSize;
+    switchTab('books');
+    if (state.corpusLoaded) {
+      renderCorpusTab();
+    }
+  }
+
+  function playArenaBook(seriesJa) {
+    if (!seriesJa) return;
+    state.selectedBooks = [seriesJa];
+    state.draftSelectedBooks = new Set([seriesJa]);
+    localStorage.setItem(STORAGE_KEYS.selectedBooks, JSON.stringify(state.selectedBooks));
+    renderArenaBookFilter();
+    renderFilterSummaryBanner();
+    switchTab('arena');
+    loadNextMatch();
+  }
+
+  async function loadCorpusCatalog(force = false) {
+    if (state.corpusLoaded && !force) {
+      renderCorpusTab();
+      return;
+    }
+    try {
+      const data = await apiFetch('/api/books/catalog');
+      state.corpusBooks = data.books || [];
+      state.corpusLoaded = true;
+      renderCorpusTab();
+    } catch (err) {
+      const meta = document.getElementById('corpusResultMeta');
+      if (meta) meta.textContent = `加载书目失败：${err.message}`;
+    }
+  }
+
+  function renderCorpusTab() {
+    const books = state.corpusBooks || [];
+    const votedBooks = books
+      .filter((b) => b.votes_count > 0)
+      .sort((a, b) => b.votes_count - a.votes_count || b.vol_count - a.vol_count);
+
+    document.getElementById('bookStatCorpusTotal').textContent = String(books.length);
+    document.getElementById('bookStatInArena').textContent = String(books.filter((b) => b.arena_count > 0).length);
+    document.getElementById('bookStatVotedSeries').textContent = String(votedBooks.length);
+
+    // 1. Render Top Wishlist Board
+    const wishCard = document.getElementById('bookWishlistCard');
+    const wishGrid = document.getElementById('bookWishlistGrid');
+    if (votedBooks.length === 0) {
+      wishCard.classList.add('hidden');
+      wishGrid.innerHTML = '';
+    } else {
+      wishCard.classList.remove('hidden');
+      wishGrid.innerHTML = votedBooks
+        .slice(0, 12)
+        .map((b, idx) => {
+          const notePreview =
+            b.notes && b.notes.length > 0
+              ? `<div class="corpus-note-chip" style="margin-top:4px">💬 ${escapeHtml(b.notes[0].note)}</div>`
+              : '';
+          return `
+            <div class="wishlist-rank-item">
+              <div style="display:flex;gap:8px;align-items:flex-start;min-width:0;flex:1">
+                <span class="wishlist-rank-num">#${idx + 1}</span>
+                <div style="min-width:0;flex:1">
+                  <div class="corpus-title-row">
+                    <span class="corpus-title-zh">${escapeHtml(b.title_zh)}</span>
+                    ${b.arena_count > 0 ? `<span class="corpus-badge-arena">已在题库 ${b.arena_count} 题</span>` : ''}
+                  </div>
+                  <div class="corpus-meta-line">平行语料 ${b.vol_count} 卷${b.translators_text ? ` · ${escapeHtml(b.translators_text)}` : ''}</div>
+                  ${notePreview}
+                </div>
+              </div>
+              <button type="button" class="upvote-btn ${b.my_voted ? 'voted' : ''}" data-upvote-series="${escapeHtml(b.series_ja)}">
+                <span>${b.my_voted ? '✓ 已提名' : '▲ 想测'}</span>
+                <span>${b.votes_count}</span>
+              </button>
+            </div>
+          `;
+        })
+        .join('');
+
+      wishGrid.querySelectorAll('[data-upvote-series]').forEach((btn) => {
+        btn.addEventListener('click', () => toggleBookUpvote(btn.dataset.upvoteSeries));
+      });
+    }
+
+    // 2. Filter & Sort Main Corpus List
+    let list = books.filter((b) => {
+      if (state.corpusFilter === 'unadded' && b.arena_count > 0) return false;
+      if (state.corpusFilter === 'in_arena' && b.arena_count === 0) return false;
+      if (state.corpusFilter === 'mine' && !b.my_voted) return false;
+      return matchesBookQuery(b, state.corpusQuery);
+    });
+
+    if (state.corpusSort === 'vols') {
+      list = list.slice().sort((a, b) => b.vol_count - a.vol_count || b.votes_count - a.votes_count || a.title_zh.localeCompare(b.title_zh, 'zh-CN'));
+    } else if (state.corpusSort === 'title') {
+      list = list.slice().sort((a, b) => a.title_zh.localeCompare(b.title_zh, 'zh-CN'));
+    } else {
+      list = list.slice().sort((a, b) => b.votes_count - a.votes_count || b.vol_count - a.vol_count || a.title_zh.localeCompare(b.title_zh, 'zh-CN'));
+    }
+
+    const metaEl = document.getElementById('corpusResultMeta');
+    const mineCount = books.filter((b) => b.my_voted).length;
+    metaEl.textContent = `当前筛选共 ${list.length} 部作品` + (mineCount > 0 ? `（你已提名 ${mineCount} 部）` : '');
+
+    const slice = list.slice(0, state.corpusVisibleCount);
+    const listBox = document.getElementById('corpusBookList');
+
+    if (slice.length === 0) {
+      listBox.innerHTML = `<div class="empty-hint" style="grid-column:1/-1">没有找到匹配的语料书目，可尝试换个关键词（如日文原名或译者名）或切换到「全部语料」。</div>`;
+    } else {
+      listBox.innerHTML = slice
+        .map((b) => {
+          const showJa = b.series_ja && b.series_ja !== b.title_zh;
+          const otherNotes = (b.notes || [])
+            .filter((n) => n.note && n.note !== b.my_note)
+            .slice(0, 2)
+            .map(
+              (n) =>
+                `<div class="corpus-note-chip">💬 ${n.nickname ? escapeHtml(n.nickname) + '：' : ''}${escapeHtml(n.note)}</div>`
+            )
+            .join('');
+
+          const noteEditorHtml = b.my_voted
+            ? `
+              <div class="corpus-note-editor">
+                <input
+                  type="text"
+                  class="book-note-input"
+                  maxlength="200"
+                  data-note-series="${escapeHtml(b.series_ja)}"
+                  value="${escapeHtml(b.my_note || '')}"
+                  placeholder="选填：推荐抽哪一卷 / 哪个名场面，或补充说明…"
+                />
+                <button type="button" class="btn-secondary btn-xs btn-save-book-note" data-save-note-series="${escapeHtml(b.series_ja)}">
+                  保存附言
+                </button>
+              </div>
+            `
+            : '';
+
+          return `
+            <div class="corpus-book-card ${b.my_voted ? 'is-voted' : ''}">
+              <div class="corpus-card-main">
+                <div class="corpus-card-info">
+                  <div class="corpus-title-row">
+                    <span class="corpus-title-zh">${escapeHtml(b.title_zh)}</span>
+                    ${b.arena_count > 0 ? `<span class="corpus-badge-arena">已在题库 ${b.arena_count} 题</span>` : ''}
+                  </div>
+                  ${showJa ? `<div class="corpus-title-ja">${escapeHtml(b.series_ja)}</div>` : ''}
+                  <div class="corpus-meta-line">
+                    平行语料 ${b.vol_count} 卷${b.translators_text ? ` · 台版译者：${escapeHtml(b.translators_text)}` : ''}
+                  </div>
+                  ${otherNotes ? `<div class="corpus-notes-list">${otherNotes}</div>` : ''}
+                </div>
+                <div class="corpus-card-actions">
+                  <button type="button" class="upvote-btn ${b.my_voted ? 'voted' : ''}" data-upvote-series="${escapeHtml(b.series_ja)}">
+                    <span>${b.my_voted ? '✓ 已提名' : '▲ 想测'}</span>
+                    ${b.votes_count > 0 ? `<span>${b.votes_count}</span>` : ''}
+                  </button>
+                  ${
+                    b.arena_count > 0
+                      ? `<button type="button" class="btn-ghost btn-xs" data-play-series="${escapeHtml(b.series_ja)}">直接测此书 →</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+              ${noteEditorHtml}
+            </div>
+          `;
+        })
+        .join('');
+
+      listBox.querySelectorAll('[data-upvote-series]').forEach((btn) => {
+        btn.addEventListener('click', () => toggleBookUpvote(btn.dataset.upvoteSeries));
+      });
+      listBox.querySelectorAll('[data-play-series]').forEach((btn) => {
+        btn.addEventListener('click', () => playArenaBook(btn.dataset.playSeries));
+      });
+      listBox.querySelectorAll('[data-save-note-series]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sJa = btn.dataset.saveNoteSeries;
+          const inp = listBox.querySelector(`.book-note-input[data-note-series="${CSS.escape(sJa)}"]`);
+          if (inp) saveBookSuggestionNote(sJa, inp.value.trim());
+        });
+      });
+      listBox.querySelectorAll('.book-note-input').forEach((inp) => {
+        inp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            saveBookSuggestionNote(inp.dataset.noteSeries, inp.value.trim());
+          }
+        });
+      });
+    }
+
+    const moreWrap = document.getElementById('corpusLoadMoreWrap');
+    const moreBtn = document.getElementById('btnLoadMoreCorpus');
+    if (list.length > state.corpusVisibleCount) {
+      moreWrap.classList.remove('hidden');
+      moreBtn.textContent = `加载更多书目（剩余 ${list.length - state.corpusVisibleCount} 部）`;
+    } else {
+      moreWrap.classList.add('hidden');
+    }
+  }
+
+  async function toggleBookUpvote(seriesJa) {
+    if (!seriesJa) return;
+    try {
+      const res = await apiFetch('/api/books/suggest', {
+        method: 'POST',
+        body: JSON.stringify({ series_ja: seriesJa, action: 'toggle' }),
+      });
+      const item = state.corpusBooks.find((b) => b.series_ja === seriesJa);
+      if (item) {
+        item.my_voted = res.voted;
+        item.votes_count = res.votes_count;
+        item.my_note = res.note || '';
+      }
+      renderCorpusTab();
+      showToast(res.voted ? '已计入提名，可按需补充推荐卷数或片段' : '已取消该书提名');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function saveBookSuggestionNote(seriesJa, noteText) {
+    if (!seriesJa) return;
+    try {
+      const res = await apiFetch('/api/books/suggest', {
+        method: 'POST',
+        body: JSON.stringify({ series_ja: seriesJa, action: 'note', note: noteText }),
+      });
+      const item = state.corpusBooks.find((b) => b.series_ja === seriesJa);
+      if (item) {
+        item.my_voted = res.voted;
+        item.votes_count = res.votes_count;
+        item.my_note = res.note || '';
+      }
+      renderCorpusTab();
+      showToast(noteText ? '已保存选段附言' : '已清空附言');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
   // --- External Agent Registration & Status Lookup ---
   async function handleAgentRegister(ev) {
     ev.preventDefault();
@@ -1117,6 +1561,33 @@
               `
               )
               .join('');
+
+      const bookSugBox = document.getElementById('adminBookSuggestionsList');
+      if (bookSugBox) {
+        const bList = data.book_suggestions || [];
+        bookSugBox.innerHTML =
+          bList.length === 0
+            ? '<div class="empty-hint">暂无读者书籍提名记录</div>'
+            : bList
+                .map(
+                  (b, i) => `
+                  <div class="admin-sub-item">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                      <div>
+                        <strong>#${i + 1} 《${escapeHtml(b.title_zh)}》</strong>
+                        <span style="color:var(--ink-secondary)">（${escapeHtml(b.series_ja)}）</span>
+                      </div>
+                      <span class="badge-mode custom">▲ ${b.votes_count} 票</span>
+                    </div>
+                    <div style="margin-top:4px;color:var(--ink-secondary)">
+                      平行语料 ${b.vol_count} 卷 · 当前题库 ${b.arena_count} 题${b.translators_text ? ` · 译者：${escapeHtml(b.translators_text)}` : ''}
+                    </div>
+                    ${b.notes_summary ? `<div style="margin-top:6px;color:var(--ink)">💬 ${escapeHtml(b.notes_summary)}</div>` : ''}
+                  </div>
+                `
+                )
+                .join('');
+      }
     } catch (err) {
       showToast(err.message);
     }
@@ -1218,13 +1689,7 @@
   function bindEvents() {
     // Top tabs
     document.querySelectorAll('.nav-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.tab = btn.dataset.tab;
-        document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${state.tab}`));
-        if (state.tab === 'leaderboard') loadLeaderboard();
-        if (state.tab === 'admin' && state.adminToken) loadAdminOverview();
-      });
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
     // Theme, Font, Size, Layout, Quote, Diff
@@ -1260,9 +1725,90 @@
       renderMatchParagraphs();
     });
 
-    // Filter Drawer
+    // Filter Drawers (Participants & Books)
     document.getElementById('btnToggleFilter').addEventListener('click', () => {
+      document.getElementById('bookFilterDrawer').classList.add('hidden');
       document.getElementById('filterDrawer').classList.toggle('hidden');
+    });
+
+    document.getElementById('btnToggleBookFilter').addEventListener('click', () => {
+      document.getElementById('filterDrawer').classList.add('hidden');
+      const drawer = document.getElementById('bookFilterDrawer');
+      const opening = drawer.classList.contains('hidden');
+      if (opening) {
+        state.draftSelectedBooks = new Set(state.selectedBooks);
+        renderArenaBookFilter();
+      }
+      drawer.classList.toggle('hidden');
+      if (opening) {
+        document.getElementById('arenaBookSearchInput').focus();
+      }
+    });
+
+    document.getElementById('arenaBookSearchInput').addEventListener('input', (ev) => {
+      state.arenaBookQuery = ev.target.value;
+      renderArenaBookFilter();
+    });
+
+    document.querySelectorAll('[data-book-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.bookPreset;
+        if (preset === 'clear') {
+          state.draftSelectedBooks.clear();
+        } else if (preset === 'multi') {
+          state.draftSelectedBooks = new Set(
+            state.arenaBooks.filter((b) => b.passage_count >= 2).map((b) => b.series_ja)
+          );
+        } else if (preset === 'match-all') {
+          const q = state.arenaBookQuery.trim();
+          state.arenaBooks
+            .filter((b) => matchesBookQuery(b, q))
+            .forEach((b) => state.draftSelectedBooks.add(b.series_ja));
+        }
+        renderArenaBookFilter();
+      });
+    });
+
+    document.getElementById('btnJumpToSuggestFromDrawer').addEventListener('click', () => {
+      jumpToBookSuggestions(state.arenaBookQuery.trim());
+    });
+
+    document.getElementById('btnApplyBookFilter').addEventListener('click', () => {
+      state.selectedBooks = Array.from(state.draftSelectedBooks);
+      localStorage.setItem(STORAGE_KEYS.selectedBooks, JSON.stringify(state.selectedBooks));
+      renderFilterSummaryBanner();
+      document.getElementById('bookFilterDrawer').classList.add('hidden');
+      loadNextMatch();
+    });
+
+    // Corpus Book Suggestion Tab controls
+    document.getElementById('corpusSearchInput').addEventListener('input', (ev) => {
+      state.corpusQuery = ev.target.value;
+      state.corpusVisibleCount = state.corpusPageSize;
+      renderCorpusTab();
+    });
+
+    document.querySelectorAll('[data-corpus-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.corpusFilter = btn.dataset.corpusFilter;
+        state.corpusVisibleCount = state.corpusPageSize;
+        document.querySelectorAll('[data-corpus-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+        renderCorpusTab();
+      });
+    });
+
+    document.querySelectorAll('[data-corpus-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.corpusSort = btn.dataset.corpusSort;
+        state.corpusVisibleCount = state.corpusPageSize;
+        document.querySelectorAll('[data-corpus-sort]').forEach((b) => b.classList.toggle('active', b === btn));
+        renderCorpusTab();
+      });
+    });
+
+    document.getElementById('btnLoadMoreCorpus').addEventListener('click', () => {
+      state.corpusVisibleCount += state.corpusPageSize;
+      renderCorpusTab();
     });
 
     document.querySelectorAll('[data-filter-preset]').forEach((btn) => {

@@ -95,7 +95,8 @@ export async function sampleBlindMatch(
   db: D1Database,
   annotatorId: string,
   sessionId: string,
-  selectedIds: string[] | null
+  selectedIds: string[] | null,
+  selectedSeries: string[] | null = null
 ): Promise<{ match?: SampledMatch; error?: string }> {
   const [
     { results: allParticipants },
@@ -158,10 +159,25 @@ export async function sampleBlindMatch(
     seenExactPairs.add(`${r.passage_id}::${a}::${b}`);
   }
 
-  const isCustom = Array.isArray(selectedIds) && selectedIds.length > 0;
+  const isCustomParticipants = Array.isArray(selectedIds) && selectedIds.length > 0;
+  const cleanSeries = Array.isArray(selectedSeries)
+    ? Array.from(new Set(selectedSeries.map((s) => String(s).trim()).filter(Boolean)))
+    : [];
+  const isCustomBooks = cleanSeries.length > 0;
+  const selectedSeriesSet = new Set(cleanSeries);
+
+  const eligiblePassages = isCustomBooks
+    ? allPassages.filter((psg) => selectedSeriesSet.has(psg.series_ja))
+    : allPassages;
+
+  if (isCustomBooks && eligiblePassages.length === 0) {
+    return { error: '所选书籍在当前题库中暂无可用段落，请重新选择书籍。' };
+  }
+
+  const isCustom = isCustomParticipants || isCustomBooks;
   const candidates: PairCandidate[] = [];
 
-  if (isCustom) {
+  if (isCustomParticipants) {
     const allowedList = Array.from(new Set(selectedIds!.filter((id) => activeById.has(id)))).map(
       (id) => activeById.get(id)!
     );
@@ -175,7 +191,7 @@ export async function sampleBlindMatch(
         const c1 = allowedList[i];
         const c2 = allowedList[j];
         const shared: PassageRow[] = [];
-        for (const psg of allPassages) {
+        for (const psg of eligiblePassages) {
           const av = passageAvail.get(psg.id);
           if (av && av.has(c1.id) && av.has(c2.id)) {
             shared.push(psg);
@@ -199,10 +215,16 @@ export async function sampleBlindMatch(
             '同一轻小说段落仅有一版台版官翻，无法在多位台版译者之间进行同题直接对比；请至少同时勾选 1 个 AI 模型。',
         };
       }
+      if (isCustomBooks) {
+        return {
+          error:
+            '当前所选「书籍」与「模型 / 台版译者」组合没有共同覆盖的题目（例如所选作品并非由已勾选的台版译者翻译），请放宽书籍或译者筛选。',
+        };
+      }
       return { error: '当前勾选的组合暂无共同覆盖的题目，请增加勾选的模型或译者。' };
     }
   } else {
-    // DEFAULT SMART MODE:
+    // DEFAULT SMART MODE (optionally restricted to user-selected books):
     // 50% 'tw_vs_ai', 50% 'ai_vs_ai'
     // Exclude opt-in-only models (e.g. local small models with in_default_pool = 0)
     const wantTwVsAi = Math.random() < 0.5;
@@ -213,7 +235,7 @@ export async function sampleBlindMatch(
     if (wantTwVsAi) {
       // Group passages by tw_participant_id
       const twPassagesMap = new Map<string, PassageRow[]>();
-      for (const psg of allPassages) {
+      for (const psg of eligiblePassages) {
         const av = passageAvail.get(psg.id);
         if (!av || !av.has(psg.tw_participant_id)) continue;
         const hasAnyModel = allModels.some((m) => av.has(m.id));
@@ -255,7 +277,7 @@ export async function sampleBlindMatch(
           const m1 = allModels[i];
           const m2 = allModels[j];
           const shared: PassageRow[] = [];
-          for (const psg of allPassages) {
+          for (const psg of eligiblePassages) {
             const av = passageAvail.get(psg.id);
             if (av && av.has(m1.id) && av.has(m2.id)) {
               shared.push(psg);
@@ -271,7 +293,7 @@ export async function sampleBlindMatch(
       }
 
       if (candidates.length === 0) {
-        return { error: '题库中暂无足够模型译文可供抽取。' };
+        return { error: '所选范围内暂无足够模型译文可供抽取。' };
       }
     }
   }

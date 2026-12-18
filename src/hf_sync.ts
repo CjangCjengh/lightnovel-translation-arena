@@ -51,7 +51,7 @@ export async function syncArenaToHuggingFace(
     }).catch(() => null);
 
     // 2. Gather data from D1
-    const [{ results: participants }, { results: passages }, { results: translations }, { results: votes }] =
+    const [{ results: participants }, { results: passages }, { results: translations }, { results: votes }, bookSugRes] =
       await Promise.all([
         env.DB.prepare(`SELECT * FROM participants WHERE active = 1 ORDER BY elo_rating DESC`).all<ParticipantRow>(),
         env.DB.prepare(`SELECT * FROM passages ORDER BY sort_order ASC`).all<PassageRow>(),
@@ -88,6 +88,23 @@ export async function syncArenaToHuggingFace(
           filter_mode: string;
           created_at: string;
         }>(),
+        env.DB.prepare(
+          `SELECT cs.series_ja, cs.title_zh, cs.vol_count, cs.translators_text,
+                  COUNT(bv.id) AS votes_count, MAX(bv.updated_at) AS last_voted_at
+           FROM book_suggestion_votes bv
+           JOIN corpus_series cs ON cs.series_ja = bv.series_ja
+           GROUP BY cs.series_ja
+           ORDER BY votes_count DESC, last_voted_at DESC`
+        )
+          .all<{
+            series_ja: string;
+            title_zh: string;
+            vol_count: number;
+            translators_text: string;
+            votes_count: number;
+            last_voted_at: string;
+          }>()
+          .catch(() => ({ results: [] })),
       ]);
 
     const pById = new Map<string, ParticipantRow>();
@@ -288,6 +305,14 @@ configs:
         value: {
           content: toBase64Utf8(leaderboardJson),
           path: 'data/leaderboard.json',
+          encoding: 'base64',
+        },
+      }),
+      JSON.stringify({
+        key: 'file',
+        value: {
+          content: toBase64Utf8(JSON.stringify({ updated_at: now, suggestions: bookSugRes.results || [] }, null, 2)),
+          path: 'data/book_suggestions.json',
           encoding: 'base64',
         },
       }),

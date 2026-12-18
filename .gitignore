@@ -6,3 +6,4 @@ data/model_outputs/
 data/*.sql
 data/passages_*.json
 dist/
+!data/corpus_catalog.json

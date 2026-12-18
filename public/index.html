@@ -14,7 +14,8 @@
         <nav class="main-nav" role="tablist">
           <button class="nav-btn active" data-tab="arena" type="button">盲评对比</button>
           <button class="nav-btn" data-tab="leaderboard" type="button">排行榜</button>
-          <button class="nav-btn" data-tab="agent" type="button">提交模型译文</button>
+          <button class="nav-btn" data-tab="books" type="button">提名书籍</button>
+          <button class="nav-btn" data-tab="agent" type="button">提交译文</button>
           <button class="nav-btn" data-tab="admin" type="button">审核与同步</button>
         </nav>
       </div>
@@ -37,7 +38,10 @@
           <div class="mode-summary">
             <span class="badge-mode" id="filterModeBadge">默认抽样</span>
             <span class="mode-desc" id="filterModeDesc">50% 台版 vs 旗舰 AI · 50% 旗舰 AI 对战</span>
-            <button id="btnToggleFilter" class="btn-outline btn-sm" type="button">自选模型 / 译者</button>
+            <div class="filter-trigger-group">
+              <button id="btnToggleBookFilter" class="btn-outline btn-sm" type="button">自选书籍</button>
+              <button id="btnToggleFilter" class="btn-outline btn-sm" type="button">自选模型 / 译者</button>
+            </div>
           </div>
           <div class="session-actions">
             <span class="session-counter">本轮已评 <strong id="sessionCountNum">0</strong> 题</span>
@@ -73,6 +77,34 @@
           </div>
           <div class="filter-drawer-footer">
             <button id="btnApplyFilter" class="btn-primary btn-sm" type="button">应用筛选并抽题</button>
+          </div>
+        </div>
+
+        <!-- Expandable Custom Book / Series Selector -->
+        <div id="bookFilterDrawer" class="filter-drawer hidden">
+          <div class="filter-drawer-header">
+            <div class="book-search-wrap">
+              <input
+                type="text"
+                id="arenaBookSearchInput"
+                class="book-search-input"
+                placeholder="搜索已收录作品（支持中文书名、日文原名、常用简称）…"
+              />
+            </div>
+            <div class="filter-quick-btns">
+              <button type="button" class="btn-ghost btn-xs" data-book-preset="clear">清空（全部作品）</button>
+              <button type="button" class="btn-ghost btn-xs" data-book-preset="multi">多题热门作品</button>
+              <button type="button" class="btn-ghost btn-xs" data-book-preset="match-all">全选当前搜索结果</button>
+              <button type="button" id="btnJumpToSuggestFromDrawer" class="btn-ghost btn-xs link-accent-btn">
+                提名新书加入题库 ↗
+              </button>
+            </div>
+          </div>
+          <div id="selectedBooksBar" class="selected-books-bar hidden"></div>
+          <div id="filterListBooks" class="book-checkbox-grid"></div>
+          <div class="filter-drawer-footer filter-drawer-footer-split">
+            <span class="filter-sub-note">勾选熟悉的作品后，盲评将仅从所选书籍的段落中抽取（可与自选模型叠加使用）。</span>
+            <button id="btnApplyBookFilter" class="btn-primary btn-sm" type="button">应用书籍筛选并抽题</button>
           </div>
         </div>
       </div>
@@ -274,6 +306,72 @@
       </div>
     </section>
 
+    <!-- TAB 2.5: PARALLEL CORPUS BOOK SUGGESTIONS / WISHLIST -->
+    <section id="tab-books" class="tab-panel">
+      <div class="section-header-row">
+        <div>
+          <h2>提名想评测的轻小说作品</h2>
+          <p class="section-desc">
+            以下作品均已有现成的中日平行语料。点击「想测」即可一键投票（支持多选，无需注册），也可附言推荐具体卷数或名场面；高票作品将优先抽段加入盲测题库。
+          </p>
+        </div>
+        <div class="lb-stats-pills">
+          <div class="stat-box">
+            <span class="stat-label">平行语料书目</span>
+            <strong id="bookStatCorpusTotal">1108</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">题库已收录</span>
+            <strong id="bookStatInArena">161</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">累计提名作品</span>
+            <strong id="bookStatVotedSeries">0</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Requested Wishlist Board -->
+      <div id="bookWishlistCard" class="card wishlist-board-card hidden">
+        <div class="card-hdr-flex">
+          <h3>当前读者提名热度榜</h3>
+          <span class="section-desc" style="margin:0">点击右侧按钮即可跟投支持</span>
+        </div>
+        <div id="bookWishlistGrid" class="wishlist-top-grid"></div>
+      </div>
+
+      <!-- Corpus Catalog Search & Browse -->
+      <div class="card corpus-browser-card">
+        <div class="corpus-toolbar">
+          <input
+            type="text"
+            id="corpusSearchInput"
+            class="corpus-search-input"
+            placeholder="搜索书名、日文原名、常用简称或台版译者（如：芙莉莲 / 零之使魔 / 败犬 / 安达与岛村）…"
+          />
+          <div class="corpus-controls-row">
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-corpus-filter="unadded">待收录作品</button>
+              <button type="button" class="seg-btn" data-corpus-filter="all">全部语料</button>
+              <button type="button" class="seg-btn" data-corpus-filter="mine">我的提名</button>
+              <button type="button" class="seg-btn" data-corpus-filter="in_arena">已在题库</button>
+            </div>
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-corpus-sort="votes">按热度</button>
+              <button type="button" class="seg-btn" data-corpus-sort="vols">按卷数</button>
+              <button type="button" class="seg-btn" data-corpus-sort="title">按书名</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="corpusResultMeta" class="corpus-result-meta">正在加载平行语料书目…</div>
+        <div id="corpusBookList" class="corpus-book-grid"></div>
+        <div id="corpusLoadMoreWrap" class="corpus-load-more hidden">
+          <button type="button" id="btnLoadMoreCorpus" class="btn-outline btn-sm">加载更多书目</button>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 3: EXTERNAL USER AGENT SUBMISSION -->
     <section id="tab-agent" class="tab-panel">
       <div class="agent-grid">
@@ -382,6 +480,15 @@
             <p class="section-desc">系统已配置每 6 小时自动执行一次 Cron 增量同步，也可在此随时手动推送最新盲评数据。</p>
             <div id="adminSyncLogs" class="sync-log-list"></div>
           </div>
+        </div>
+
+        <!-- Reader Book Nominations Summary -->
+        <div class="card" style="margin-top:16px">
+          <div class="card-hdr-flex">
+            <h3>读者书籍提名排行汇总</h3>
+            <span class="section-desc" style="margin:0">来自平行语料书目的读者投票与选段建议</span>
+          </div>
+          <div id="adminBookSuggestionsList" class="admin-sub-list"></div>
         </div>
 
         <!-- Detailed Submission Inspector -->

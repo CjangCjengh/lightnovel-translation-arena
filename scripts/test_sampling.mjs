@@ -12,13 +12,14 @@ function fixture(t) {
   sql.exec(`
     INSERT INTO participants (id,display_name,kind,in_default_pool,active,created_at) VALUES
       ('A','A','model',1,1,''),('B','B','model',1,1,''),('C','C','model',1,1,''),
-      ('L','local','model',0,1,''),('X','inactive','model',1,0,''),('T','TW','tw_translator',1,1,'');
+      ('L','local','model',0,1,''),('X','inactive','model',1,0,''),
+      ('T','TW','tw_translator',1,1,''),('T2','TW2','tw_translator',1,1,'');
     INSERT INTO passages VALUES
-      ('1',1,'','','','','T','other','','[]','[]',1,1,''),
-      ('2',2,'','','','','T','other','','[]','[]',1,1,'');
+      ('1',1,'Book1','书1','','','T','other','','[]','[]',1,1,''),
+      ('2',2,'Book2','书2','','','T','other','','[]','[]',1,1,'');
     INSERT INTO translations
       SELECT p.id||m.id,p.id,m.id,'["text"]','' FROM passages p CROSS JOIN participants m
-      WHERE NOT (p.id='2' AND m.id='C');
+      WHERE m.id != 'T2' AND NOT (p.id='2' AND m.id='C');
     INSERT INTO annotators VALUES ('u','u','hash',0,'','');
   `);
   const statements = new Map();
@@ -43,15 +44,15 @@ function fixture(t) {
     }
     return random;
   });
-  const next = (ids, session = 's') => sampleBlindMatch(db, 'u', session, ids);
+  const next = (ids, session = 's', books = null) => sampleBlindMatch(db, 'u', session, ids, books);
   // Sweep evenly spaced quantiles of the pair draw to avoid statistical flakes.
-  async function distribution(ids, session = 's') {
+  async function distribution(ids, session = 's', books = null) {
     const result = {};
     for (let i = 0; i < 300; i++) {
       // Interleave both default branches while sweeping all pair quantiles.
       branch = ids ? undefined : (i % 2 === 0 ? 0.25 : 0.75);
       random = ids ? (i + 0.5) / 300 : (Math.floor(i / 2) + 0.5) / 150;
-      const { match } = await next(ids, session);
+      const { match } = await next(ids, session, books);
       const key = [match.leftParticipant.id, match.rightParticipant.id].sort().join('');
       result[key] = (result[key] ?? 0) + 1;
       if (key.includes('C')) assert.equal(match.passage.id, '1');
@@ -97,4 +98,25 @@ test('preserves default split, opt-in scope, shared passages and voted passage p
   const { match } = await next(['A','B']);
   assert.equal(match.passage.id, '1');
   assert.equal(match.filterMode, 'custom');
+});
+
+test('supports book series filtering in both default and custom participant modes', async (t) => {
+  const { next, distribution } = fixture(t);
+  // Restricting to Book2 (where C has no translation): default mode only draws A, B, and T on passage 2
+  const drawsBook2 = await distribution(null, 'sb', ['Book2']);
+  assert.equal((drawsBook2.AT ?? 0) + (drawsBook2.BT ?? 0), 150);
+  assert.equal(drawsBook2.AB, 150);
+  assert.equal(drawsBook2.AC ?? 0, 0);
+
+  const { match } = await next(null, 'sb', ['Book2']);
+  assert.equal(match.passage.id, '2');
+  assert.equal(match.filterMode, 'custom');
+
+  // Empty intersection between selected book (translated by T) and another translator T2
+  const emptyCross = await next(['A', 'T2'], 'sb', ['Book1']);
+  assert(emptyCross.error && emptyCross.error.includes('书籍'));
+
+  // Non-existent book returns clear error
+  const unknownBook = await next(null, 'sb', ['NonExistent']);
+  assert(unknownBook.error && unknownBook.error.includes('所选书籍'));
 });
