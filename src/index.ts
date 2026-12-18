@@ -132,13 +132,10 @@ function normalizeBookWalkerUrl(rawInput: string): { url: string; canonicalKey: 
   }
   u.protocol = 'https:';
   const host = u.hostname.toLowerCase();
-  const isBw =
-    host === 'bookwalker.jp' ||
-    host.endsWith('.bookwalker.jp') ||
-    host === 'bookwalker.com.tw' ||
-    host.endsWith('.bookwalker.com.tw');
-  if (!isBw) {
-    return { error: '仅支持 bookwalker.jp 或 bookwalker.com.tw 链接' };
+  const isJpBw =
+    host === 'bookwalker.jp' || (host.endsWith('.bookwalker.jp') && host !== 'global.bookwalker.jp');
+  if (!isJpBw) {
+    return { error: '仅支持 bookwalker.jp 链接' };
   }
   const cleanPath = u.pathname.replace(/\/+$/, '');
   if (!cleanPath || cleanPath.length < 2) {
