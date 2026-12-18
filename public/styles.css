@@ -1652,10 +1652,21 @@ button:disabled {
   text-align: center;
 }
 
+.reveal-vs-center.is-revoked {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .reveal-actions {
   display: flex;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-revoke-vote:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* Leaderboard Section */
@@ -2505,8 +2516,12 @@ textarea {
 
   .reveal-actions {
     display: grid;
-    grid-template-columns: 1.15fr 1fr;
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
+  }
+
+  .reveal-actions #btnNextMatch {
+    grid-column: 1 / -1;
   }
 
   .reveal-actions button {

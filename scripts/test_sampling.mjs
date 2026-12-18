@@ -98,6 +98,11 @@ test('preserves default split, opt-in scope, shared passages and voted passage p
   const { match } = await next(['A','B']);
   assert.equal(match.passage.id, '1');
   assert.equal(match.filterMode, 'custom');
+
+  // Revoked post-reveal votes ('skipped') also remain marked as seen so revealed passages aren't immediately re-drawn
+  sql.exec("UPDATE match_assignments SET status = 'skipped' WHERE id = '1'");
+  const { match: afterRevoke } = await next(['A','B']);
+  assert.equal(afterRevoke.passage.id, '1');
 });
 
 test('supports book series filtering in both default and custom participant modes', async (t) => {

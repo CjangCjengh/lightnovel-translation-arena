@@ -820,7 +820,11 @@ export default {
           return jsonResp({ error: '未找到对应的盲评题目记录' }, 404);
         }
 
-        if (asg.status !== 'voted') {
+        if (asg.status === 'skipped') {
+          return jsonResp({ error: '该题投票已作废，无法重新计票' }, 400);
+        }
+
+        if (asg.status === 'assigned') {
           const voteId = crypto.randomUUID();
           const now = new Date().toISOString();
           await env.DB.batch([
@@ -888,6 +892,66 @@ export default {
             left: formatParticipant(pMap.get(asg.left_participant_id)),
             right: formatParticipant(pMap.get(asg.right_participant_id)),
           },
+        });
+      }
+
+      if (path === '/api/match/revoke' && req.method === 'POST') {
+        const ann = await getAuthenticatedAnnotator(req, env.DB);
+        if (!ann) {
+          return jsonResp({ error: '身份校验失败，请刷新重试' }, 401);
+        }
+
+        const body = (await req.json()) as Record<string, unknown>;
+        const assignmentId = String(body.assignment_id ?? '').trim();
+        if (!assignmentId) {
+          return jsonResp({ error: '缺少题目参数' }, 400);
+        }
+
+        const asg = await env.DB.prepare(
+          `SELECT id, annotator_id, status FROM match_assignments WHERE id = ? AND annotator_id = ?`
+        )
+          .bind(assignmentId, ann.id)
+          .first<{ id: string; annotator_id: string; status: string }>();
+
+        if (!asg) {
+          return jsonResp({ error: '未找到对应的盲评题目记录' }, 404);
+        }
+        if (asg.status === 'skipped') {
+          return jsonResp({ ok: true, already_revoked: true });
+        }
+        if (asg.status !== 'voted') {
+          return jsonResp({ error: '该题尚未提交投票' }, 400);
+        }
+
+        const existingVote = await env.DB.prepare(
+          `SELECT id FROM votes WHERE assignment_id = ? AND annotator_id = ?`
+        )
+          .bind(asg.id, ann.id)
+          .first<{ id: string }>();
+
+        const now = new Date().toISOString();
+        const stmts: D1PreparedStatement[] = [
+          env.DB.prepare(`DELETE FROM votes WHERE assignment_id = ? AND annotator_id = ?`).bind(asg.id, ann.id),
+          env.DB.prepare(`UPDATE match_assignments SET status = 'skipped' WHERE id = ? AND annotator_id = ?`).bind(
+            asg.id,
+            ann.id
+          ),
+        ];
+        if (existingVote) {
+          stmts.push(
+            env.DB.prepare(
+              `UPDATE annotators SET votes_count = MAX(0, votes_count - 1), last_seen_at = ? WHERE id = ?`
+            ).bind(now, ann.id)
+          );
+        }
+
+        await env.DB.batch(stmts);
+        await recomputeAndPersistRatings(env.DB);
+
+        return jsonResp({
+          ok: true,
+          assignment_id: asg.id,
+          deleted_vote: Boolean(existingVote),
         });
       }
 

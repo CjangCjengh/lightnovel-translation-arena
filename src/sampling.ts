@@ -113,7 +113,7 @@ export async function sampleBlindMatch(
       .prepare(
         `SELECT passage_id, left_participant_id, right_participant_id, session_id
          FROM match_assignments
-         WHERE annotator_id = ? AND status = 'voted'`
+         WHERE annotator_id = ? AND status IN ('voted', 'skipped')`
       )
       .bind(annotatorId)
       .all<{

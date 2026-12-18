@@ -292,6 +292,8 @@
 
     document.getElementById('sessionCountNum').textContent = String(state.sessionCount);
     document.getElementById('btnFinishSession').disabled = state.sessionCount === 0;
+    const btnFinishRev = document.getElementById('btnFinishFromReveal');
+    if (btnFinishRev) btnFinishRev.disabled = state.sessionCount === 0;
   }
 
   function openModal(id) {
@@ -591,6 +593,7 @@
 
     // Reset post-vote UI
     state.votedReveal = null;
+    state.voteRevoked = false;
     state.peekJaRows.clear();
     state.lineNotes.clear();
     state.editingLineIdx = null;
@@ -952,8 +955,15 @@
     cardR.classList.toggle('winner', outcome === 'right');
 
     const centerLbl = document.getElementById('revealOutcomeLabel');
+    centerLbl.classList.remove('is-revoked');
     centerLbl.textContent =
       outcome === 'left' ? '你选择了：译文 A 更好' : outcome === 'right' ? '你选择了：译文 B 更好' : '你选择了：两者差不多';
+
+    const btnRevoke = document.getElementById('btnRevokeVote');
+    if (btnRevoke) {
+      btnRevoke.disabled = false;
+      btnRevoke.textContent = '作废此票';
+    }
 
     const badgeA = document.getElementById('revealBadgeA');
     const badgeB = document.getElementById('revealBadgeB');
@@ -965,6 +975,47 @@
     // Also show exact volume title now that identity is revealed
     if (state.currentMatch?.passage?.volume_label) {
       document.getElementById('psgBookTitle').textContent = `《${state.currentMatch.passage.volume_label}》`;
+    }
+  }
+
+  async function revokeCurrentVote() {
+    if (!state.currentMatch || !state.votedReveal || state.voteRevoked || state.revokingBusy) return;
+    const btnRevoke = document.getElementById('btnRevokeVote');
+    state.revokingBusy = true;
+    if (btnRevoke) btnRevoke.disabled = true;
+
+    try {
+      const res = await apiFetch('/api/match/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ assignment_id: state.currentMatch.assignment_id }),
+      });
+
+      state.voteRevoked = true;
+      if (!res.already_revoked) {
+        state.sessionCount = Math.max(0, state.sessionCount - 1);
+        sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
+        if (state.annotator) {
+          state.annotator.votes_count = Math.max(0, (state.annotator.votes_count || 1) - 1);
+          localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
+        }
+      }
+      renderAnnotatorUI();
+
+      document.getElementById('revealCardLeft').classList.remove('winner');
+      document.getElementById('revealCardRight').classList.remove('winner');
+      const centerLbl = document.getElementById('revealOutcomeLabel');
+      centerLbl.textContent = '已作废此票（不计入统计）';
+      centerLbl.classList.add('is-revoked');
+      if (btnRevoke) {
+        btnRevoke.textContent = '已作废';
+        btnRevoke.disabled = true;
+      }
+      showToast('已作废并删除此票');
+    } catch (err) {
+      if (btnRevoke) btnRevoke.disabled = false;
+      showToast(err.message);
+    } finally {
+      state.revokingBusy = false;
     }
   }
 
@@ -2104,6 +2155,7 @@
       }
     });
     document.getElementById('btnNextMatch').addEventListener('click', () => loadNextMatch());
+    document.getElementById('btnRevokeVote').addEventListener('click', () => revokeCurrentVote());
     document.getElementById('btnFinishSession').addEventListener('click', () => showSessionSummary());
     document.getElementById('btnFinishFromReveal').addEventListener('click', () => showSessionSummary());
     document.getElementById('btnStartNewSession').addEventListener('click', () => resetNewSession());
