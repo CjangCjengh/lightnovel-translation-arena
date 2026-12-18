@@ -80,6 +80,10 @@
             <div class="filter-col">
               <h4>台版译者</h4>
               <div id="filterListTw" class="checkbox-grid checkbox-grid-2col"></div>
+              <div id="fanFilterSection" class="hidden">
+                <h4 class="sub-col-hdr">个人译者</h4>
+                <div id="filterListFan" class="checkbox-grid checkbox-grid-2col"></div>
+              </div>
             </div>
           </div>
           <div class="filter-drawer-footer filter-drawer-footer-split">
@@ -284,6 +288,7 @@
           <button type="button" class="seg-btn" data-lb-filter="flagship">旗舰 AI</button>
           <button type="button" class="seg-btn" data-lb-filter="local">本地专模</button>
           <button type="button" class="seg-btn" data-lb-filter="tw_translator">台版译者</button>
+          <button type="button" class="seg-btn" data-lb-filter="fan">个人译者</button>
         </div>
         <button type="button" id="btnRefreshLb" class="btn-ghost btn-sm">刷新榜单</button>
       </div>
@@ -293,7 +298,7 @@
           <thead>
             <tr>
               <th style="width:60px">排名</th>
-              <th>模型 / 台版译者</th>
+              <th>模型 / 译者</th>
               <th>类别</th>
               <th>BT 评分 (95% CI)</th>
               <th>胜 / 平 / 负</th>
@@ -357,6 +362,9 @@
             <button type="button" id="btnToggleCustomBookForm" class="btn-outline btn-sm corpus-add-btn">
               + 提名书单外新书
             </button>
+            <button type="button" id="btnJumpToHumanContribute" class="btn-ghost btn-sm corpus-add-btn link-accent-btn">
+              自荐已译新书 ↗
+            </button>
           </div>
           <form id="customBookForm" class="custom-book-form hidden">
             <input
@@ -399,9 +407,16 @@
       </div>
     </section>
 
-    <!-- TAB 3: EXTERNAL USER AGENT SUBMISSION -->
+    <!-- TAB 3: EXTERNAL USER AGENT & PERSONAL TRANSLATOR SUBMISSION -->
     <section id="tab-agent" class="tab-panel">
-      <div class="agent-grid">
+      <div class="submit-mode-bar">
+        <div class="seg-group">
+          <button type="button" class="seg-btn active" data-submit-mode="agent">AI Agent 跑现有题库</button>
+          <button type="button" class="seg-btn" data-submit-mode="human">个人译者自荐新书</button>
+        </div>
+      </div>
+
+      <div id="submitPanelAgent" class="agent-grid">
         <div class="card">
           <h2>使用你自己的 AI Agent 提交译文</h2>
           <p class="section-desc">
@@ -472,6 +487,99 @@
           <div id="agStatusOutput" class="ag-status-output"></div>
         </div>
       </div>
+
+      <!-- Mode B: Personal Translator Self-Nomination (Original + Own Translation) -->
+      <div id="submitPanelHuman" class="agent-grid hidden">
+        <div class="card">
+          <h2>个人译者自荐新书入库</h2>
+          <p class="section-desc">
+            上传同一卷（或同一完整章节）的日文原文与本人译文，支持 <code>.txt</code> 与 <code>.epub</code>；所有图片与排版在浏览器本地自动剥离，仅上传纯文本供后台抽段评测。
+          </p>
+
+          <form id="humanContributeForm" class="form-stack" style="margin-top:14px">
+            <div class="form-row-2col">
+              <div class="form-row">
+                <label for="hcNickname">译者署名</label>
+                <input type="text" id="hcNickname" required maxlength="40" placeholder="入库展示昵称" />
+              </div>
+              <div class="form-row">
+                <label for="hcSourceUrl">原作链接（选填）</label>
+                <input type="text" id="hcSourceUrl" maxlength="300" placeholder="bookwalker.jp / 小说家吧等" />
+              </div>
+            </div>
+
+            <div class="form-row-2col">
+              <div class="form-row">
+                <label for="hcSeriesJa">日文书名</label>
+                <input type="text" id="hcSeriesJa" required maxlength="120" placeholder="日文原名" />
+              </div>
+              <div class="form-row">
+                <label for="hcTitleZh">中文书名（选填）</label>
+                <input type="text" id="hcTitleZh" maxlength="120" placeholder="常用或自译中文书名" />
+              </div>
+            </div>
+
+            <div class="form-row-2col">
+              <div class="form-row">
+                <label for="hcFileJa">日文原文（.txt / .epub）</label>
+                <input type="file" id="hcFileJa" accept=".txt,.epub" required class="file-input" />
+                <div id="hcStatJa" class="file-extract-stat">未选择文件</div>
+              </div>
+              <div class="form-row">
+                <label for="hcFileZh">本人译文（.txt / .epub）</label>
+                <input type="file" id="hcFileZh" accept=".txt,.epub" required class="file-input" />
+                <div id="hcStatZh" class="file-extract-stat">未选择文件</div>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="hcScopeNote">范围与译名说明（选填）</label>
+              <input type="text" id="hcScopeNote" maxlength="500" placeholder="如：第1卷全本 / 第1-3章 / 主要专有名词对照" />
+            </div>
+
+            <label class="confirm-chk-row">
+              <input type="checkbox" id="hcHumanConfirm" required />
+              <span>确认所传译文为本人人工翻译（非 AI 直出稿）</span>
+            </label>
+
+            <button type="submit" id="btnSubmitHumanContrib" class="btn-primary">提交新书与译文</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>本地提取纯文本预览</h3>
+          <div id="hcPreviewPlaceholder" class="empty-hint">
+            选择原文与译文文件后，这里会实时显示提取字数与开头片段，便于确认无乱码或注音残留。
+          </div>
+          <div id="hcPreviewBox" class="hc-preview-grid hidden">
+            <div>
+              <div class="hc-preview-lbl">日文原文开头预览</div>
+              <pre id="hcPreviewJa" class="hc-preview-pre"></pre>
+            </div>
+            <div>
+              <div class="hc-preview-lbl">本人译文开头预览</div>
+              <pre id="hcPreviewZh" class="hc-preview-pre"></pre>
+            </div>
+          </div>
+
+          <div id="hcReceiptResult" class="hidden" style="margin-top:12px">
+            <div class="token-banner">
+              <span>投递回执凭证：</span>
+              <code id="hcTokenCode"></code>
+              <button type="button" id="btnCopyHcToken" class="btn-outline btn-xs">复制</button>
+            </div>
+          </div>
+
+          <hr class="divider" />
+
+          <h3>查询自荐审核进度</h3>
+          <div class="status-lookup-row">
+            <input type="text" id="hcLookupToken" placeholder="粘贴 lna_contrib_ 开头的回执凭证…" />
+            <button type="button" id="btnCheckHcStatus" class="btn-secondary btn-sm">查询进度</button>
+          </div>
+          <div id="hcStatusOutput" class="ag-status-output"></div>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 4: ADMIN REVIEW & HF SYNC -->
@@ -508,6 +616,17 @@
             <div id="adminSyncLogs" class="sync-log-list"></div>
           </div>
         </div>
+
+        <!-- Personal Translator Book Contributions Queue -->
+        <div class="card" style="margin-top:16px">
+          <div class="card-hdr-flex">
+            <h3>个人译者自荐新书队列</h3>
+          </div>
+          <div id="adminContributionsList" class="admin-sub-list"></div>
+        </div>
+
+        <!-- Detailed Personal Contribution Inspector -->
+        <div id="adminContributionDetail" class="card hidden" style="margin-top:16px"></div>
 
         <!-- Reader Book Nominations Summary -->
         <div class="card" style="margin-top:16px">

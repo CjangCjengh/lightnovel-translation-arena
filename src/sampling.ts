@@ -233,9 +233,11 @@ export async function sampleBlindMatch(
     );
 
     if (wantTwVsAi) {
-      // Group passages by tw_participant_id
+      // Group passages by official tw_participant_id (exclude opt-in-only or fan translators from default TW pool)
       const twPassagesMap = new Map<string, PassageRow[]>();
       for (const psg of eligiblePassages) {
+        const twPart = activeById.get(psg.tw_participant_id);
+        if (!twPart || twPart.model_tier === 'fan' || (twPart.in_default_pool ?? 1) === 0) continue;
         const av = passageAvail.get(psg.id);
         if (!av || !av.has(psg.tw_participant_id)) continue;
         const hasAnyModel = allModels.some((m) => av.has(m.id));

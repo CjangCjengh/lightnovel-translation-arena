@@ -1824,6 +1824,12 @@ button:disabled {
   color: var(--accent);
 }
 
+.kind-fan {
+  background: var(--surface-alt);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+}
+
 .kind-tw-other {
   background: var(--amber-soft);
   color: var(--amber);
@@ -1890,6 +1896,82 @@ button:disabled {
 }
 
 /* Agent & Admin Sections */
+.submit-mode-bar {
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+}
+
+.file-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.file-extract-stat {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 3px;
+}
+
+.file-extract-stat.is-error {
+  color: var(--danger);
+}
+
+.file-extract-stat.is-ok {
+  color: var(--accent);
+}
+
+.confirm-chk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.hc-preview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 720px) {
+  .hc-preview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hc-preview-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  margin-bottom: 4px;
+}
+
+.hc-preview-pre {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.55;
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+}
+
 .agent-grid,
 .admin-grid {
   display: grid;

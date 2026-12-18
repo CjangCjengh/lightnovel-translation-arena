@@ -30,7 +30,8 @@ export interface CategorySummary {
   hint?: string;
 }
 
-export function getParticipantTier(p: ParticipantRow): 'tw' | 'flagship' | 'local' | 'community' {
+export function getParticipantTier(p: ParticipantRow): 'tw' | 'flagship' | 'local' | 'community' | 'fan' {
+  if (p.model_tier === 'fan') return 'fan';
   if (p.kind === 'tw_translator') return 'tw';
   if (p.model_tier === 'local' || p.model_tier === 'community' || p.model_tier === 'flagship') {
     return p.model_tier;
@@ -289,7 +290,7 @@ export function computeArenaRatings(
   const twRecIndices: number[] = [];
   const twOtherIndices: number[] = [];
   participants.forEach((p, idx) => {
-    if (p.kind === 'tw_translator' && p.active === 1) {
+    if (getParticipantTier(p) === 'tw' && p.active === 1) {
       if (p.is_recommended === 1) twRecIndices.push(idx);
       else twOtherIndices.push(idx);
     }
@@ -365,21 +366,17 @@ function computeCategorySummaries(
     {
       key: 'tw_all',
       label: '台版官翻 · 全部译者汇总',
-      pred: (p) => p.kind === 'tw_translator',
+      pred: (p) => getParticipantTier(p) === 'tw',
       oppPred: (p) => p.kind === 'model' && getParticipantTier(p) !== 'local',
     },
     {
       key: 'ai_flagship',
       label: '旗舰 AI · 模型汇总',
       pred: (p) => p.kind === 'model' && getParticipantTier(p) === 'flagship',
-      oppPred: (p) => p.kind === 'tw_translator' || getParticipantTier(p) === 'community',
-    },
-    {
-      key: 'ai_local',
-      label: '本地专模 · 轻量模型汇总',
-      hint: '仅在「自选模型」勾选时参评',
-      pred: (p) => p.kind === 'model' && getParticipantTier(p) === 'local',
-      oppPred: (p) => getParticipantTier(p) !== 'local',
+      oppPred: (p) => {
+        const tier = getParticipantTier(p);
+        return tier === 'tw' || tier === 'community' || tier === 'fan';
+      },
     },
   ];
 

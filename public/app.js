@@ -10,6 +10,7 @@
     selectedBooks: 'lna_selected_books_v1',
     voterToken: 'lna_voter_token_v1',
     lastSubToken: 'lna_last_sub_token_v1',
+    lastContribToken: 'lna_last_contrib_token_v1',
     sessionId: 'lna_session_id_v1',
     sessionCount: 'lna_session_count_v1',
     adminToken: 'lna_admin_token_v1',
@@ -48,6 +49,12 @@
     editingLineIdx: null,
     lbFilter: 'all',
     lbData: null,
+    submitMode: 'agent', // 'agent' | 'human'
+    hcExtracted: {
+      ja: null, // { filename, text, charCount, lineCount }
+      zh: null,
+    },
+    hcParsing: { ja: false, zh: false },
     adminToken: sessionStorage.getItem(STORAGE_KEYS.adminToken) || '',
   };
 
@@ -206,6 +213,11 @@
     if (lastSub) {
       document.getElementById('agLookupToken').value = lastSub;
     }
+    const lastContrib = localStorage.getItem(STORAGE_KEYS.lastContribToken);
+    if (lastContrib) {
+      const hcTok = document.getElementById('hcLookupToken');
+      if (hcTok) hcTok.value = lastContrib;
+    }
   }
 
   function setTheme(theme) {
@@ -323,13 +335,15 @@
     const q = (rawQuery || '').trim().toLowerCase();
     if (!q) return true;
     const tierTxt =
-      p.kind === 'tw_translator'
-        ? '台版官翻 台版译者'
-        : p.model_tier === 'local'
-          ? '本地专模 轻量'
-          : p.model_tier === 'community'
-            ? '社区模型'
-            : '旗舰 ai';
+      p.model_tier === 'fan'
+        ? '个人译者 民间译者'
+        : p.kind === 'tw_translator'
+          ? '台版官翻 台版译者'
+          : p.model_tier === 'local'
+            ? '本地专模 轻量'
+            : p.model_tier === 'community'
+              ? '社区模型'
+              : '旗舰 ai';
     const hay = `${p.display_name || ''} ${p.model_name || ''} ${p.reasoning_effort || ''} ${p.translator_name || ''} ${p.submitter_name || ''} ${tierTxt}`.toLowerCase();
     const parts = q.split(/\s+/).filter(Boolean);
     return parts.every((tok) => hay.includes(tok));
@@ -505,10 +519,28 @@
 
     twBox.innerHTML =
       state.participants
-        .filter((p) => p.kind === 'tw_translator' && matchesParticipantQuery(p, q))
+        .filter((p) => p.kind === 'tw_translator' && p.model_tier !== 'fan' && matchesParticipantQuery(p, q))
         .sort((a, b) => (a.translator_name || a.display_name).localeCompare(b.translator_name || b.display_name, 'zh-CN'))
         .map(makeItem)
         .join('') || `<div style="font-size:12px;color:var(--ink-muted);padding:4px 2px;grid-column:1/-1">无匹配译者</div>`;
+
+    const fanSec = document.getElementById('fanFilterSection');
+    const fanBox = document.getElementById('filterListFan');
+    if (fanSec && fanBox) {
+      const allFan = state.participants.filter((p) => p.model_tier === 'fan');
+      if (allFan.length === 0) {
+        fanSec.classList.add('hidden');
+        fanBox.innerHTML = '';
+      } else {
+        fanSec.classList.remove('hidden');
+        fanBox.innerHTML =
+          allFan
+            .filter((p) => matchesParticipantQuery(p, q))
+            .sort((a, b) => (a.translator_name || a.display_name).localeCompare(b.translator_name || b.display_name, 'zh-CN'))
+            .map(makeItem)
+            .join('') || `<div style="font-size:12px;color:var(--ink-muted);padding:4px 2px;grid-column:1/-1">无匹配个人译者</div>`;
+      }
+    }
 
     document.querySelectorAll('#filterDrawer .participant-chk').forEach((chk) => {
       chk.addEventListener('change', () => {
@@ -926,6 +958,9 @@
   function describeParticipantMeta(p) {
     if (!p) return '';
     const scoreTxt = (p.matches_count ?? 1) > 0 ? `当前评分 ${p.elo_rating}` : '首场定级中';
+    if (p.model_tier === 'fan') {
+      return `个人译者 · ${scoreTxt}`;
+    }
     if (p.kind === 'tw_translator') {
       return `台版官翻 · ${scoreTxt}`;
     }
@@ -1045,6 +1080,7 @@
       const tvHtml = `<div class="context-box" style="margin-bottom:14px">${summaryParts.join(' ')}</div>`;
 
       const formatKindLabel = (r) => {
+        if (r.model_tier === 'fan') return '个人译者';
         if (r.kind === 'tw_translator') return '台版译者';
         if (r.model_tier === 'local') return '本地专模';
         if (r.model_tier === 'community') return '社区模型';
@@ -1190,10 +1226,18 @@
     } else if (state.lbFilter === 'local') {
       list = list.filter((p) => p.kind === 'model' && p.model_tier === 'local');
     } else if (state.lbFilter === 'tw_translator') {
-      list = list.filter((p) => p.kind === 'tw_translator');
+      list = list.filter((p) => p.kind === 'tw_translator' && p.model_tier !== 'fan');
+    } else if (state.lbFilter === 'fan') {
+      list = list.filter((p) => p.model_tier === 'fan');
     }
 
     const tbody = document.getElementById('lbTableBody');
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--ink-muted)">该类别下暂无参评对象</td></tr>`;
+      renderHeadToHead(data.participants || [], data.head_to_head || []);
+      return;
+    }
+
     tbody.innerHTML = list
       .map((p, i) => {
         const winRate =
@@ -1217,6 +1261,11 @@
           if (p.source === 'community' && p.submitter_name) {
             nameHtml += `<span class="provisional-tag">@${escapeHtml(p.submitter_name)}</span>`;
           }
+          if (p.in_default_pool === false) {
+            nameHtml += `<span class="provisional-tag">[仅自选]</span>`;
+          }
+        } else if (p.model_tier === 'fan') {
+          kindHtml = `<span class="kind-pill kind-fan">个人译者</span>`;
           if (p.in_default_pool === false) {
             nameHtml += `<span class="provisional-tag">[仅自选]</span>`;
           }
@@ -1660,7 +1709,443 @@
     }
   }
 
-  // --- External Agent Registration & Status Lookup ---
+  // --- External Agent & Personal Translator Submission ---
+  function switchSubmitMode(mode) {
+    state.submitMode = mode === 'human' ? 'human' : 'agent';
+    document.querySelectorAll('[data-submit-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.submitMode === state.submitMode);
+    });
+    document.getElementById('submitPanelAgent')?.classList.toggle('hidden', state.submitMode !== 'agent');
+    document.getElementById('submitPanelHuman')?.classList.toggle('hidden', state.submitMode !== 'human');
+    if (state.submitMode === 'human' && state.annotator?.nickname) {
+      const nickInput = document.getElementById('hcNickname');
+      if (nickInput && !nickInput.value.trim()) {
+        nickInput.value = state.annotator.nickname;
+      }
+    }
+  }
+
+  function decodeSmartBytes(uint8, side) {
+    if (uint8.length >= 3 && uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf) {
+      return new TextDecoder('utf-8').decode(uint8.subarray(3));
+    }
+    if (uint8.length >= 2 && uint8[0] === 0xff && uint8[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(uint8.subarray(2));
+    }
+    if (uint8.length >= 2 && uint8[0] === 0xfe && uint8[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(uint8.subarray(2));
+    }
+    const encodings =
+      side === 'ja'
+        ? ['utf-8', 'shift_jis', 'gb18030', 'big5']
+        : ['utf-8', 'gb18030', 'big5', 'shift_jis'];
+    for (const enc of encodings) {
+      try {
+        return new TextDecoder(enc, { fatal: true }).decode(uint8);
+      } catch {
+        // try next encoding
+      }
+    }
+    return new TextDecoder('utf-8').decode(uint8);
+  }
+
+  function normalizeExtractedProse(raw) {
+    return String(raw || '')
+      .replace(/^\uFEFF/, '')
+      .replace(/\0/g, '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((l) => l.replace(/[ \t\u3000]+$/g, '').trimEnd())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function resolveZipRelativePath(baseDir, rawHref) {
+    let clean = String(rawHref || '').split('#')[0].split('?')[0];
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // keep raw if malformed escape
+    }
+    clean = clean.replace(/\\/g, '/');
+    const combined = clean.startsWith('/') ? clean.slice(1) : baseDir + clean;
+    const parts = [];
+    for (const seg of combined.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    return parts.join('/');
+  }
+
+  function xhtmlToPlainProse(xhtmlStr) {
+    const parser = new DOMParser();
+    let doc = parser.parseFromString(xhtmlStr, 'application/xhtml+xml');
+    if (doc.querySelector('parsererror')) {
+      doc = parser.parseFromString(xhtmlStr, 'text/html');
+    }
+    doc.querySelectorAll('head, script, style, svg, img, audio, video, nav, rt, rp').forEach((el) => el.remove());
+    doc.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+    const root = doc.body || doc.documentElement;
+    if (!root) return '';
+    root.querySelectorAll('p, div, h1, h2, h3, h4, h5, h6, li, blockquote, tr, section, article').forEach((el) => {
+      el.appendChild(doc.createTextNode('\n'));
+    });
+    return normalizeExtractedProse(root.textContent || '');
+  }
+
+  async function inflateRawBytes(compSlice) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('当前浏览器版本过旧，不支持本地解析 EPUB，请改传 .txt 或升级浏览器');
+    }
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(compSlice).catch(() => {});
+    writer.close().catch(() => {});
+
+    const reader = ds.readable.getReader();
+    const chunks = [];
+    let totalLen = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          totalLen += value.byteLength;
+        }
+      }
+    } catch (err) {
+      if (totalLen === 0) throw err;
+    }
+    const out = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
+
+  async function extractPlainTextFromEpub(file, side) {
+    if (file.size > 65 * 1024 * 1024) {
+      throw new Error('EPUB 原文件超过 65MB，请分卷上传或先导出为 .txt');
+    }
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const view = new DataView(buf);
+
+    let eocdPos = -1;
+    const minSearch = Math.max(0, bytes.length - 65558);
+    for (let p = bytes.length - 22; p >= minSearch; p--) {
+      if (view.getUint32(p, true) === 0x06054b50) {
+        eocdPos = p;
+        break;
+      }
+    }
+    if (eocdPos < 0) {
+      throw new Error('EPUB 文件损坏或不是有效的 ZIP 结构');
+    }
+
+    const cdSize = view.getUint32(eocdPos + 12, true);
+    const cdOffset = view.getUint32(eocdPos + 16, true);
+    const entriesByExact = new Map();
+    const entriesByLower = new Map();
+    const entryList = [];
+
+    let ptr = cdOffset;
+    const endPtr = Math.min(bytes.length, cdOffset + cdSize);
+    while (ptr + 46 <= endPtr) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = view.getUint16(ptr + 10, true);
+      const compSize = view.getUint32(ptr + 20, true);
+      const nameLen = view.getUint16(ptr + 28, true);
+      const extraLen = view.getUint16(ptr + 30, true);
+      const commentLen = view.getUint16(ptr + 32, true);
+      const localOffset = view.getUint32(ptr + 42, true);
+      const name = new TextDecoder('utf-8')
+        .decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen))
+        .replace(/\\/g, '/');
+
+      const entry = { name, method, compSize, localOffset };
+      entriesByExact.set(name, entry);
+      entriesByLower.set(name.toLowerCase(), entry);
+      entryList.push(entry);
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+
+    const getEntry = (p) => entriesByExact.get(p) || entriesByLower.get(String(p || '').toLowerCase()) || null;
+
+    const readEntryText = async (entry) => {
+      if (!entry || entry.localOffset + 30 > bytes.length) {
+        throw new Error('EPUB 内部章节偏移无效');
+      }
+      if (view.getUint32(entry.localOffset, true) !== 0x04034b50) {
+        throw new Error('EPUB 内部文件头损坏');
+      }
+      const lNameLen = view.getUint16(entry.localOffset + 26, true);
+      const lExtraLen = view.getUint16(entry.localOffset + 28, true);
+      const start = entry.localOffset + 30 + lNameLen + lExtraLen;
+      const compSlice = bytes.subarray(start, start + entry.compSize);
+      let rawBytes;
+      if (entry.method === 0) {
+        rawBytes = compSlice;
+      } else if (entry.method === 8) {
+        rawBytes = await inflateRawBytes(compSlice);
+      } else {
+        throw new Error(`EPUB 使用了不支持的压缩算法 (method=${entry.method})`);
+      }
+      return decodeSmartBytes(rawBytes, side);
+    };
+
+    let opfPath = '';
+    const containerEntry = getEntry('META-INF/container.xml');
+    if (containerEntry) {
+      const containerXml = await readEntryText(containerEntry);
+      const cDoc = new DOMParser().parseFromString(containerXml, 'application/xml');
+      const rf = cDoc.querySelector('rootfile');
+      if (rf) opfPath = rf.getAttribute('full-path') || '';
+    }
+    if (!opfPath) {
+      const fallbackOpf = entryList.find((e) => e.name.toLowerCase().endsWith('.opf'));
+      if (fallbackOpf) opfPath = fallbackOpf.name;
+    }
+
+    const chapterEntries = [];
+    const opfEntry = opfPath ? getEntry(opfPath) : null;
+    if (opfEntry) {
+      const opfXml = await readEntryText(opfEntry);
+      const opfDoc = new DOMParser().parseFromString(opfXml, 'application/xml');
+      const baseDir = opfEntry.name.includes('/') ? opfEntry.name.slice(0, opfEntry.name.lastIndexOf('/') + 1) : '';
+      const manifest = new Map();
+      opfDoc.querySelectorAll('manifest > item, item').forEach((it) => {
+        const id = it.getAttribute('id');
+        const href = it.getAttribute('href');
+        const mt = (it.getAttribute('media-type') || '').toLowerCase();
+        const props = (it.getAttribute('properties') || '').toLowerCase();
+        if (id && href) {
+          manifest.set(id, { path: resolveZipRelativePath(baseDir, href), mt, props });
+        }
+      });
+
+      opfDoc.querySelectorAll('spine > itemref, itemref').forEach((ref) => {
+        const idref = ref.getAttribute('idref');
+        const item = idref ? manifest.get(idref) : null;
+        if (!item) return;
+        if (item.props.includes('nav')) return;
+        if (item.mt && !item.mt.includes('html') && !item.mt.includes('xml')) return;
+        const found = getEntry(item.path);
+        if (found) chapterEntries.push(found);
+      });
+    }
+
+    if (chapterEntries.length === 0) {
+      entryList
+        .filter((e) => /\.(xhtml|html|htm)$/i.test(e.name) && !/(^|\/)(nav|toc|cover)\.(xhtml|html|htm)$/i.test(e.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+        .forEach((e) => chapterEntries.push(e));
+    }
+
+    if (chapterEntries.length === 0) {
+      throw new Error('EPUB 中未找到可提取的正文章节');
+    }
+
+    const chapterTexts = [];
+    for (const chEntry of chapterEntries) {
+      const rawHtml = await readEntryText(chEntry);
+      const txt = xhtmlToPlainProse(rawHtml);
+      if (txt) chapterTexts.push(txt);
+    }
+
+    return chapterTexts.join('\n\n');
+  }
+
+  async function extractNovelFile(file, side) {
+    const lower = (file.name || '').toLowerCase();
+    let text = '';
+    if (lower.endsWith('.epub')) {
+      text = await extractPlainTextFromEpub(file, side);
+    } else if (lower.endsWith('.txt')) {
+      if (file.size > 8 * 1024 * 1024) {
+        throw new Error('TXT 文件超过 8MB，每次请仅上传单卷');
+      }
+      const buf = await file.arrayBuffer();
+      text = normalizeExtractedProse(decodeSmartBytes(new Uint8Array(buf), side));
+    } else {
+      throw new Error('仅支持 .txt 或 .epub 文件');
+    }
+
+    const noWs = text.replace(/\s+/g, '');
+    const charCount = noWs.length;
+    const lineCount = text ? text.split('\n').filter((l) => l.trim().length > 0).length : 0;
+
+    if (charCount < 2000) {
+      throw new Error(`提取有效字数仅 ${charCount} 字（需不少于 2,000 字）`);
+    }
+    if (charCount > 450000) {
+      throw new Error(`提取有效字数达 ${charCount.toLocaleString()} 字（单次上限 450,000 字，请仅传单卷）`);
+    }
+
+    const kanaCount = (noWs.match(/[\u3040-\u309f\u30a0-\u30ff]/g) || []).length;
+    if (side === 'ja' && kanaCount / charCount < 0.08) {
+      throw new Error('未检测到足够的日文假名，请检查是否传错文件或存在乱码');
+    }
+    if (side === 'zh') {
+      const cjkCount = (noWs.match(/[\u4e00-\u9fff]/g) || []).length;
+      if (cjkCount / charCount < 0.3) {
+        throw new Error('中文汉字占比过低，请检查文件内容或编码');
+      }
+      if (kanaCount / charCount > 0.05) {
+        throw new Error('检测到较多日文假名，请确认未把日文原档传到译文栏');
+      }
+    }
+
+    return {
+      filename: file.name,
+      text,
+      charCount,
+      lineCount,
+    };
+  }
+
+  function renderHumanContribPreview() {
+    const ja = state.hcExtracted.ja;
+    const zh = state.hcExtracted.zh;
+    const placeholder = document.getElementById('hcPreviewPlaceholder');
+    const box = document.getElementById('hcPreviewBox');
+    if (!placeholder || !box) return;
+
+    if (!ja && !zh) {
+      placeholder.classList.remove('hidden');
+      box.classList.add('hidden');
+      return;
+    }
+    placeholder.classList.add('hidden');
+    box.classList.remove('hidden');
+    document.getElementById('hcPreviewJa').textContent = ja ? ja.text.slice(0, 600) : '（待选择日文原文文件）';
+    document.getElementById('hcPreviewZh').textContent = zh ? zh.text.slice(0, 600) : '（待选择中文译文文件）';
+  }
+
+  async function handleContribFileChange(side, fileInput) {
+    const statEl = document.getElementById(side === 'ja' ? 'hcStatJa' : 'hcStatZh');
+    const file = fileInput.files && fileInput.files[0];
+    state.hcExtracted[side] = null;
+    statEl.classList.remove('is-error', 'is-ok');
+
+    if (!file) {
+      statEl.textContent = '未选择文件';
+      renderHumanContribPreview();
+      return;
+    }
+
+    state.hcParsing[side] = true;
+    statEl.textContent = '正在本地提取纯文本…';
+    try {
+      const parsed = await extractNovelFile(file, side);
+      state.hcExtracted[side] = parsed;
+      statEl.classList.add('is-ok');
+      statEl.textContent = `已提取 ${parsed.charCount.toLocaleString()} 字（${parsed.lineCount.toLocaleString()} 段）`;
+    } catch (err) {
+      statEl.classList.add('is-error');
+      statEl.textContent = err.message;
+      showToast(err.message);
+    } finally {
+      state.hcParsing[side] = false;
+      renderHumanContribPreview();
+    }
+  }
+
+  async function handleHumanContribSubmit(ev) {
+    ev.preventDefault();
+    if (state.hcParsing.ja || state.hcParsing.zh) {
+      showToast('文件仍在解析中，请稍候');
+      return;
+    }
+    const ja = state.hcExtracted.ja;
+    const zh = state.hcExtracted.zh;
+    if (!ja || !zh) {
+      showToast('请先选择有效的日文原文与本人译文文件');
+      return;
+    }
+
+    const ratio = zh.charCount / ja.charCount;
+    if (ratio < 0.3 || ratio > 1.85) {
+      showToast(`原文（${ja.charCount.toLocaleString()} 字）与译文（${zh.charCount.toLocaleString()} 字）篇幅比例不匹配，请确认范围一致`);
+      return;
+    }
+
+    const translator_nickname = document.getElementById('hcNickname').value.trim();
+    const series_ja = document.getElementById('hcSeriesJa').value.trim();
+    const title_zh = document.getElementById('hcTitleZh').value.trim();
+    const bookwalker_url = document.getElementById('hcSourceUrl').value.trim();
+    const scope_note = document.getElementById('hcScopeNote').value.trim();
+    const human_confirmed = document.getElementById('hcHumanConfirm').checked;
+
+    const btn = document.getElementById('btnSubmitHumanContrib');
+    btn.disabled = true;
+    const origLabel = btn.textContent;
+    btn.textContent = '正在上传纯文本…';
+
+    try {
+      const res = await apiFetch('/api/contribute/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          translator_nickname,
+          series_ja,
+          title_zh,
+          bookwalker_url,
+          scope_note,
+          human_confirmed,
+          ja_filename: ja.filename,
+          zh_filename: zh.filename,
+          ja_text: ja.text,
+          zh_text: zh.text,
+        }),
+      });
+
+      localStorage.setItem(STORAGE_KEYS.lastContribToken, res.receipt_token);
+      document.getElementById('hcLookupToken').value = res.receipt_token;
+      document.getElementById('hcTokenCode').textContent = res.receipt_token;
+      document.getElementById('hcReceiptResult').classList.remove('hidden');
+      showToast('投递成功！已生成回执凭证');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+
+  async function lookupHumanContribStatus() {
+    const token = document.getElementById('hcLookupToken').value.trim();
+    if (!token) {
+      showToast('请输入 lna_contrib_ 开头的回执凭证');
+      return;
+    }
+    const box = document.getElementById('hcStatusOutput');
+    box.innerHTML = '正在查询…';
+    try {
+      const res = await apiFetch(`/api/contribute/status?token=${encodeURIComponent(token)}`);
+      const statusMap = {
+        pending_review: '待审核抽段',
+        accepted: '已采纳入库',
+        rejected: '暂未收录',
+      };
+      const bookTitle = res.title_zh ? `《${escapeHtml(res.title_zh)}》（${escapeHtml(res.series_ja)}）` : `《${escapeHtml(res.series_ja)}》`;
+      box.innerHTML = `
+        <div class="admin-sub-item">
+          <div><strong>书目：</strong>${bookTitle} · <strong>译者：</strong>@${escapeHtml(res.translator_nickname)}</div>
+          <div><strong>篇幅：</strong>原文 ${Number(res.ja_char_count).toLocaleString()} 字 / 译文 ${Number(res.zh_char_count).toLocaleString()} 字</div>
+          <div><strong>状态：</strong>${escapeHtml(statusMap[res.status] || res.status)}</div>
+          ${res.admin_note ? `<div><strong>审核备注：</strong>${escapeHtml(res.admin_note)}</div>` : ''}
+        </div>
+      `;
+    } catch (err) {
+      box.innerHTML = `<div style="color:var(--danger)">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   async function handleAgentRegister(ev) {
     ev.preventDefault();
     const submitter_nickname = document.getElementById('agNickname').value.trim();
@@ -1792,6 +2277,62 @@
               )
               .join('');
 
+      const contribBox = document.getElementById('adminContributionsList');
+      if (contribBox) {
+        const cList = data.book_contributions || [];
+        const statusLabel = {
+          pending_review: '待审',
+          accepted: '已采纳',
+          rejected: '已驳回',
+        };
+        contribBox.innerHTML =
+          cList.length === 0
+            ? '<div class="empty-hint">暂无个人译者自荐投递记录</div>'
+            : cList
+                .map((c) => {
+                  const titleTxt = c.title_zh
+                    ? `《${escapeHtml(c.title_zh)}》 <span style="color:var(--ink-secondary);font-weight:400">（${escapeHtml(c.series_ja)}）</span>`
+                    : `《${escapeHtml(c.series_ja)}》`;
+                  const srcHref = safeExternalUrl(c.bookwalker_url);
+                  const srcLink = srcHref
+                    ? ` · <a class="bw-link" href="${srcHref}" target="_blank" rel="noopener noreferrer">来源链接 ↗</a>`
+                    : '';
+                  return `
+                    <div class="admin-sub-item">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div>
+                          <strong>${titleTxt}</strong>
+                          <span style="color:var(--ink-secondary)"> · 译者 @${escapeHtml(c.translator_nickname)}</span>
+                        </div>
+                        <div style="display:flex;gap:6px;align-items:center">
+                          ${c.text_purged ? `<span class="provisional-tag">[正文已清理]</span>` : ''}
+                          <span class="badge-mode ${c.status === 'pending_review' ? 'custom' : ''}">${escapeHtml(
+                            statusLabel[c.status] || c.status
+                          )}</span>
+                        </div>
+                      </div>
+                      <div style="margin-top:4px;color:var(--ink-secondary)">
+                        原文 ${Number(c.ja_char_count).toLocaleString()} 字（${escapeHtml(c.ja_filename)}） ·
+                        译文 ${Number(c.zh_char_count).toLocaleString()} 字（${escapeHtml(c.zh_filename)}）${srcLink} ·
+                        ${escapeHtml((c.updated_at || '').slice(0, 19).replace('T', ' '))}
+                      </div>
+                      ${c.scope_note ? `<div style="margin-top:4px;color:var(--ink)">说明：${escapeHtml(c.scope_note)}</div>` : ''}
+                      ${c.admin_note ? `<div style="margin-top:4px;color:var(--ink-secondary)">备注：${escapeHtml(c.admin_note)}</div>` : ''}
+                      <div style="margin-top:8px">
+                        <button type="button" class="btn-outline btn-xs admin-inspect-contrib-btn" data-contrib-id="${escapeHtml(
+                          c.id
+                        )}">抽查与导出</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('');
+
+        contribBox.querySelectorAll('.admin-inspect-contrib-btn').forEach((btn) => {
+          btn.addEventListener('click', () => inspectBookContribution(btn.dataset.contribId));
+        });
+      }
+
       const bookSugBox = document.getElementById('adminBookSuggestionsList');
       if (bookSugBox) {
         const bList = data.book_suggestions || [];
@@ -1856,6 +2397,98 @@
       }
     } catch (err) {
       showToast(err.message);
+    }
+  }
+
+  async function downloadContributionText(contribId, side) {
+    try {
+      showToast(`正在导出 ${side.toUpperCase()} 纯文本…`);
+      const res = await apiFetch(`/api/admin/contribution/${encodeURIComponent(contribId)}/text?side=${encodeURIComponent(side)}`);
+      const blob = new Blob([res.text || ''], { type: 'text/plain;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = res.filename || `${contribId}_${side}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function inspectBookContribution(contribId) {
+    const detailCard = document.getElementById('adminContributionDetail');
+    detailCard.classList.remove('hidden');
+    detailCard.innerHTML = '正在加载投递抽查片段…';
+
+    try {
+      const data = await apiFetch(`/api/admin/contribution/${encodeURIComponent(contribId)}`);
+      const c = data.contribution;
+      const samples = data.samples || [];
+
+      const samplesHtml = samples
+        .map(
+          (s) => `
+          <div class="admin-sub-item" style="margin-top:10px">
+            <div style="font-weight:600;margin-bottom:6px">${escapeHtml(s.label)}</div>
+            <div class="hc-preview-grid">
+              <pre class="hc-preview-pre">${escapeHtml(s.ja)}</pre>
+              <pre class="hc-preview-pre">${escapeHtml(s.zh)}</pre>
+            </div>
+          </div>
+        `
+        )
+        .join('');
+
+      detailCard.innerHTML = `
+        <div class="card-hdr-flex" style="flex-wrap:wrap;gap:10px">
+          <h3>投递审核：《${escapeHtml(c.title_zh || c.series_ja)}》 · @${escapeHtml(c.translator_nickname)}</h3>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button type="button" id="btnDlContribJa" class="btn-outline btn-xs" ${c.text_purged ? 'disabled' : ''}>下载原文 ja.txt</button>
+            <button type="button" id="btnDlContribZh" class="btn-outline btn-xs" ${c.text_purged ? 'disabled' : ''}>下载译文 zh.txt</button>
+            <input type="text" id="adminContribNote" value="${escapeHtml(c.admin_note || '')}" placeholder="选填审核备注…" style="width:180px" />
+            <button type="button" id="btnAcceptContrib" class="btn-primary btn-xs">标记采纳</button>
+            <button type="button" id="btnRejectContrib" class="btn-outline btn-xs">驳回</button>
+            <button type="button" id="btnPurgeContribText" class="btn-ghost btn-xs" ${c.text_purged ? 'disabled' : ''}>清理正文释放空间</button>
+            <button type="button" id="btnDeleteContrib" class="btn-ghost btn-xs" style="color:var(--danger)">删除记录</button>
+          </div>
+        </div>
+        ${c.scope_note ? `<p class="section-desc" style="margin-top:6px">投递说明：${escapeHtml(c.scope_note)}</p>` : ''}
+        <div>${samplesHtml}</div>
+      `;
+
+      document.getElementById('btnDlContribJa')?.addEventListener('click', () => downloadContributionText(c.id, 'ja'));
+      document.getElementById('btnDlContribZh')?.addEventListener('click', () => downloadContributionText(c.id, 'zh'));
+
+      const runUpdate = async (action, msg) => {
+        const admin_note = document.getElementById('adminContribNote').value.trim();
+        try {
+          await apiFetch('/api/admin/contribution/update', {
+            method: 'POST',
+            body: JSON.stringify({ id: c.id, action, admin_note }),
+          });
+          showToast(msg);
+          if (action === 'delete') {
+            detailCard.classList.add('hidden');
+          } else {
+            await inspectBookContribution(c.id);
+          }
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+
+      document.getElementById('btnAcceptContrib').addEventListener('click', () => runUpdate('accept', '已标记为采纳'));
+      document.getElementById('btnRejectContrib').addEventListener('click', () => runUpdate('reject', '已标记为驳回'));
+      document.getElementById('btnPurgeContribText').addEventListener('click', () =>
+        runUpdate('purge_text', '已清理正文分片并释放空间')
+      );
+      document.getElementById('btnDeleteContrib').addEventListener('click', () => runUpdate('delete', '已删除该投递记录'));
+    } catch (err) {
+      detailCard.innerHTML = `<div style="color:var(--danger)">${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -2074,6 +2707,10 @@
     });
 
     document.getElementById('customBookForm').addEventListener('submit', handleCustomBookSubmit);
+    document.getElementById('btnJumpToHumanContribute').addEventListener('click', () => {
+      switchTab('agent');
+      switchSubmitMode('human');
+    });
 
     document.querySelectorAll('[data-corpus-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2113,7 +2750,7 @@
           );
         } else if (preset === 'all-tw') {
           state.draftSelectedIds = new Set(
-            state.participants.filter((p) => p.kind === 'tw_translator').map((p) => p.id)
+            state.participants.filter((p) => p.kind === 'tw_translator' && p.model_tier !== 'fan').map((p) => p.id)
           );
         } else if (preset === 'match-all') {
           const q = state.participantQuery.trim();
@@ -2241,7 +2878,22 @@
     });
     document.getElementById('btnRefreshLb').addEventListener('click', () => loadLeaderboard());
 
-    // Agent Submission
+    // Agent & Personal Translator Submission
+    document.querySelectorAll('[data-submit-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => switchSubmitMode(btn.dataset.submitMode));
+    });
+    document.getElementById('hcFileJa').addEventListener('change', (ev) => handleContribFileChange('ja', ev.target));
+    document.getElementById('hcFileZh').addEventListener('change', (ev) => handleContribFileChange('zh', ev.target));
+    document.getElementById('humanContributeForm').addEventListener('submit', handleHumanContribSubmit);
+    document.getElementById('btnCopyHcToken').addEventListener('click', () => {
+      const tok = document.getElementById('hcTokenCode').textContent;
+      if (tok) {
+        navigator.clipboard.writeText(tok);
+        showToast('回执凭证已复制');
+      }
+    });
+    document.getElementById('btnCheckHcStatus').addEventListener('click', lookupHumanContribStatus);
+
     document.getElementById('agentRegisterForm').addEventListener('submit', handleAgentRegister);
     document.getElementById('btnCopyAgentPrompt').addEventListener('click', () => {
       const txt = document.getElementById('agPromptTextarea').value;

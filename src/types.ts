@@ -24,7 +24,7 @@ export interface ParticipantRow {
   is_recommended: number;
   source: 'official' | 'community';
   submitter_name: string | null;
-  model_tier?: 'flagship' | 'local' | 'community' | 'tw';
+  model_tier?: 'flagship' | 'local' | 'community' | 'tw' | 'fan';
   in_default_pool?: number;
   active: number;
   elo_rating: number;

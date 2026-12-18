@@ -2,6 +2,7 @@ import { Env, ParticipantRow, PassageRow } from './types';
 import { computeArenaRatings, getParticipantTier, VoteRecordForRating } from './rating';
 import { sampleBlindMatch } from './sampling';
 import { handleAgentRoutes, randomToken, sha256Hex } from './agent_api';
+import { handleAdminContributeRoutes, handlePublicContributeRoutes } from './contributions';
 import { syncArenaToHuggingFace } from './hf_sync';
 
 function jsonResp(data: unknown, status = 200): Response {
@@ -163,6 +164,12 @@ export default {
       // Delegate /api/agent/* routes
       if (path.startsWith('/api/agent/')) {
         return await handleAgentRoutes(req, env, url);
+      }
+
+      // Delegate /api/contribute/* routes
+      if (path.startsWith('/api/contribute/')) {
+        const contribResp = await handlePublicContributeRoutes(req, env, path, url, jsonResp);
+        if (contribResp) return contribResp;
       }
 
       // --- Annotator Identity Endpoints ---
@@ -655,7 +662,11 @@ export default {
         for (const r of covRows) covMap.set(r.participant_id, r.passage_count);
 
         let meta = metaRow ? JSON.parse(metaRow.value_json) : null;
-        if (!meta || (Array.isArray(meta.categorySummaries) && meta.categorySummaries.some((c: { key?: string }) => c.key === 'ai_all'))) {
+        if (
+          !meta ||
+          (Array.isArray(meta.categorySummaries) &&
+            meta.categorySummaries.some((c: { key?: string }) => c.key === 'ai_all' || c.key === 'ai_local'))
+        ) {
           const computed = await recomputeAndPersistRatings(env.DB);
           meta = {
             tieNu: computed.tieNu,
@@ -1054,18 +1065,21 @@ export default {
           }
 
           if (left && right && left.kind !== right.kind) {
-            const twSide = left.kind === 'tw_translator' ? 'left' : 'right';
+            const humanPart = left.kind === 'tw_translator' ? left : right;
             const modelPart = left.kind === 'model' ? left : right;
-            if (getParticipantTier(modelPart) === 'local') {
-              twVsLocalTotal++;
-              if (v.outcome === 'tie') twLocalTies++;
-              else if (v.outcome === twSide) twWinsVsLocal++;
-              else localWinsVsTw++;
-            } else {
-              twVsAiTotal++;
-              if (v.outcome === 'tie') twAiTies++;
-              else if (v.outcome === twSide) twWinsVsAi++;
-              else aiWinsVsTw++;
+            if (getParticipantTier(humanPart) === 'tw') {
+              const twSide = left.kind === 'tw_translator' ? 'left' : 'right';
+              if (getParticipantTier(modelPart) === 'local') {
+                twVsLocalTotal++;
+                if (v.outcome === 'tie') twLocalTies++;
+                else if (v.outcome === twSide) twWinsVsLocal++;
+                else localWinsVsTw++;
+              } else {
+                twVsAiTotal++;
+                if (v.outcome === 'tie') twAiTies++;
+                else if (v.outcome === twSide) twWinsVsAi++;
+                else aiWinsVsTw++;
+              }
             }
           }
 
@@ -1118,8 +1132,11 @@ export default {
           return jsonResp({ error: '管理员密钥无效或未提供' }, 401);
         }
 
+        const adminContribResp = await handleAdminContributeRoutes(req, env, path, url, jsonResp);
+        if (adminContribResp) return adminContribResp;
+
         if (path === '/api/admin/overview' && req.method === 'GET') {
-          const [{ results: submissions }, { results: syncLogs }, bookSugRes] = await Promise.all([
+          const [{ results: submissions }, { results: syncLogs }, bookSugRes, contribRes] = await Promise.all([
             env.DB.prepare(
               `SELECT id, token_preview, submitter_nickname, model_name, reasoning_effort, notes,
                       status, submitted_count, valid_count, approved_participant_id, admin_note, created_at, updated_at
@@ -1152,11 +1169,21 @@ export default {
             )
               .all()
               .catch(() => ({ results: [] })),
+            env.DB.prepare(
+              `SELECT id, token_preview, translator_nickname, series_ja, title_zh, bookwalker_url, scope_note,
+                      ja_filename, zh_filename, ja_char_count, zh_char_count, ja_line_count, zh_line_count,
+                      text_purged, status, admin_note, created_at, updated_at
+               FROM book_contributions
+               ORDER BY updated_at DESC`
+            )
+              .all()
+              .catch(() => ({ results: [] })),
           ]);
           return jsonResp({
             submissions,
             sync_logs: syncLogs,
             book_suggestions: bookSugRes.results || [],
+            book_contributions: contribRes.results || [],
           });
         }
 
