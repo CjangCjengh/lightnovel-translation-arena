@@ -19,6 +19,8 @@ for _s in (sys.stdout, sys.stderr):
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
+PASSAGES_FILE_300 = DATA_DIR / "passages_300_ready.json"
+PASSAGES_SORT_300 = DATA_DIR / "passages_300_sort_order.json"
 PASSAGES_FILE_200 = DATA_DIR / "passages_200_ready.json"
 PASSAGES_SORT_200 = DATA_DIR / "passages_200_sort_order.json"
 PASSAGES_FILE_50 = DATA_DIR / "passages_50_ready.json"
@@ -35,7 +37,12 @@ def sql_str(val) -> str:
 
 def main():
     require_complete = "--allow-partial" not in sys.argv
-    pfile = PASSAGES_FILE_200 if PASSAGES_FILE_200.exists() else PASSAGES_FILE_50
+    if PASSAGES_FILE_300.exists():
+        pfile, sfile = PASSAGES_FILE_300, PASSAGES_SORT_300
+    elif PASSAGES_FILE_200.exists():
+        pfile, sfile = PASSAGES_FILE_200, PASSAGES_SORT_200
+    else:
+        pfile, sfile = PASSAGES_FILE_50, PASSAGES_SORT_200
     passages = json.loads(pfile.read_text(encoding="utf-8"))
     manifest = json.loads(MANIFEST_FILE.read_text(encoding="utf-8")) if MANIFEST_FILE.exists() else []
 
@@ -83,7 +90,7 @@ def main():
         )
 
     # 3. Passages + Taiwan Official Translations
-    sort_map = json.loads(PASSAGES_SORT_200.read_text(encoding="utf-8")) if PASSAGES_SORT_200.exists() else {}
+    sort_map = json.loads(sfile.read_text(encoding="utf-8")) if sfile.exists() else {}
     for idx, p in enumerate(passages, 1):
         psg_id = p["passage_id"]
         s_ord = sort_map.get(psg_id, idx)
