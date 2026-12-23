@@ -19,6 +19,8 @@ for _s in (sys.stdout, sys.stderr):
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
+PASSAGES_FILE_310 = DATA_DIR / "passages_310_ready.json"
+PASSAGES_SORT_310 = DATA_DIR / "passages_310_sort_order.json"
 PASSAGES_FILE_300 = DATA_DIR / "passages_300_ready.json"
 PASSAGES_SORT_300 = DATA_DIR / "passages_300_sort_order.json"
 PASSAGES_FILE_200 = DATA_DIR / "passages_200_ready.json"
@@ -37,7 +39,9 @@ def sql_str(val) -> str:
 
 def main():
     require_complete = "--allow-partial" not in sys.argv
-    if PASSAGES_FILE_300.exists():
+    if PASSAGES_FILE_310.exists():
+        pfile, sfile = PASSAGES_FILE_310, PASSAGES_SORT_310
+    elif PASSAGES_FILE_300.exists():
         pfile, sfile = PASSAGES_FILE_300, PASSAGES_SORT_300
     elif PASSAGES_FILE_200.exists():
         pfile, sfile = PASSAGES_FILE_200, PASSAGES_SORT_200
