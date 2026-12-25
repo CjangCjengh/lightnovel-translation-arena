@@ -2,7 +2,8 @@
 
 基于 Cloudflare Workers、D1 与 Static Assets 的日文轻小说译文盲评对比与排行榜平台。
 
-公开数据集：[CjangCjengh/lightnovel-translation-arena](https://huggingface.co/datasets/CjangCjengh/lightnovel-translation-arena)
+公开数据集：[CjangCjengh/lightnovel-translation-arena](https://huggingface.co/datasets/CjangCjengh/lightnovel-translation-arena)  
+姊妹项目（中译越网文盲测）：[CjangCjengh/webnovel-vi-translation-arena](https://github.com/CjangCjengh/webnovel-vi-translation-arena)
 
 ## 功能概览
 
