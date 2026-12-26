@@ -39,14 +39,16 @@
     sessionCount: parseInt(sessionStorage.getItem(STORAGE_KEYS.sessionCount) || '0', 10) || 0,
     currentMatch: null, // { assignment_id, passage, left_paragraphs, right_paragraphs }
     matchLoadedAt: 0,
-    votedReveal: null,
-    votingBusy: false,
+    linePicks: new Map(), // lineIdx -> 'left' | 'right' | 'tie'
+    currentMatchCounted: false,
+    lastSyncedSignature: '',
+    voteSyncChain: Promise.resolve(),
+    switchingBusy: false,
+    lastRecap: null,
     layout: localStorage.getItem(STORAGE_KEYS.layout) || 'stacked',
     quoteStyle: localStorage.getItem(STORAGE_KEYS.quote) || 'corner', // 'corner' | 'curly'
     diffEnabled: false,
     peekJaRows: new Set(),
-    lineNotes: new Map(), // idx -> { preference: 'left'|'right'|'both_bad'|null, comment: string }
-    editingLineIdx: null,
     lbFilter: 'all',
     lbData: null,
     submitMode: 'agent', // 'agent' | 'human'
@@ -230,7 +232,7 @@
     document.body.classList.remove('font-serif', 'font-sans');
     document.body.classList.add(font === 'sans' ? 'font-sans' : 'font-serif');
     localStorage.setItem(STORAGE_KEYS.font, font);
-    document.getElementById('btnFontToggle').textContent = font === 'sans' ? '字体：黑体' : '字体：衬线';
+    document.getElementById('btnFontToggle').textContent = font === 'sans' ? '黑体' : '衬线';
   }
 
   function setSize(sz) {
@@ -256,7 +258,7 @@
 
   function updateQuoteBtnLabel() {
     document.getElementById('btnQuoteStyle').textContent =
-      state.quoteStyle === 'curly' ? '引号：“”' : '引号：「」';
+      state.quoteStyle === 'curly' ? '引号“”' : '引号「」';
   }
 
   // --- Annotator Identity Management ---
@@ -278,6 +280,17 @@
           }
         }
       }
+      if (!state.annotator) {
+        const guestNick = `读者 #${1000 + Math.floor(Math.random() * 9000)}`;
+        const created = await apiFetch('/api/annotator/register', {
+          method: 'POST',
+          body: JSON.stringify({ nickname: guestNick }),
+        }).catch(() => null);
+        if (created) {
+          state.annotator = created;
+          localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(created));
+        }
+      }
     } catch {
       state.annotator = null;
     }
@@ -291,21 +304,19 @@
 
     if (state.annotator) {
       pill.classList.add('logged-in');
-      lbl.textContent = `标注者：${state.annotator.nickname}`;
+      lbl.textContent = state.annotator.nickname;
       curBox.classList.remove('hidden');
       document.getElementById('curIdNickname').textContent = state.annotator.nickname;
       document.getElementById('curIdVotes').textContent = state.annotator.votes_count ?? 0;
       document.getElementById('curIdCode').textContent = state.annotator.recovery_code;
     } else {
       pill.classList.remove('logged-in');
-      lbl.textContent = '设置标注者 ID';
+      lbl.textContent = '设置昵称';
       curBox.classList.add('hidden');
     }
 
     document.getElementById('sessionCountNum').textContent = String(state.sessionCount);
     document.getElementById('btnFinishSession').disabled = state.sessionCount === 0;
-    const btnFinishRev = document.getElementById('btnFinishFromReveal');
-    if (btnFinishRev) btnFinishRev.disabled = state.sessionCount === 0;
   }
 
   function openModal(id) {
@@ -552,8 +563,6 @@
   }
 
   function renderFilterSummaryBanner() {
-    const badge = document.getElementById('filterModeBadge');
-    const desc = document.getElementById('filterModeDesc');
     const btnModel = document.getElementById('btnToggleFilter');
     const btnBook = document.getElementById('btnToggleBookFilter');
 
@@ -561,60 +570,264 @@
     const hasBooks = state.selectedBooks.length > 0;
 
     if (btnBook) {
-      btnBook.textContent = hasBooks ? `自选书籍 (${state.selectedBooks.length})` : '自选书籍';
+      btnBook.textContent = hasBooks ? `书籍 (${state.selectedBooks.length})` : '自选书籍';
       btnBook.classList.toggle('filter-active', hasBooks);
     }
     if (btnModel) {
-      btnModel.textContent = hasModels ? `自选模型 / 译者 (${state.selectedIds.length})` : '自选模型 / 译者';
+      btnModel.textContent = hasModels ? `模型/译者 (${state.selectedIds.length})` : '自选模型 / 译者';
       btnModel.classList.toggle('filter-active', hasModels);
-    }
-
-    const bookMap = new Map(state.arenaBooks.map((b) => [b.series_ja, b]));
-    const pickedBookObjs = state.selectedBooks.map((s) => bookMap.get(s)).filter(Boolean);
-    const totalBookPsgs = pickedBookObjs.reduce((acc, b) => acc + (b.passage_count || 0), 0);
-    const sampleBookNames = pickedBookObjs
-      .slice(0, 3)
-      .map((b) => `《${b.title_zh}》`)
-      .join('、');
-    const bookSummaryTxt =
-      pickedBookObjs.length <= 3
-        ? `限定 ${sampleBookNames}（共 ${totalBookPsgs} 题）`
-        : `限定 ${sampleBookNames} 等 ${pickedBookObjs.length} 部作品（共 ${totalBookPsgs} 题）`;
-
-    if (!hasModels && !hasBooks) {
-      badge.textContent = '默认抽样';
-      badge.classList.remove('custom');
-      desc.textContent = '50% 台版 vs 旗舰 AI · 50% 旗舰 AI 对战';
-    } else if (hasBooks && !hasModels) {
-      badge.textContent = `自选书籍 (${state.selectedBooks.length})`;
-      badge.classList.add('custom');
-      desc.textContent = `${bookSummaryTxt} · 50% 台版 vs 旗舰 AI / 50% 旗舰 AI 对战`;
-    } else if (!hasBooks && hasModels) {
-      badge.textContent = `自选盲评 (${state.selectedIds.length})`;
-      badge.classList.add('custom');
-      const names = state.selectedIds
-        .map((id) => state.participants.find((p) => p.id === id)?.display_name || id)
-        .slice(0, 5);
-      desc.textContent =
-        `限定 ${names.join('、')}` +
-        (state.selectedIds.length > 5 ? ` 等 ${state.selectedIds.length} 项` : '');
-    } else {
-      badge.textContent = '定向盲评';
-      badge.classList.add('custom');
-      const names = state.selectedIds
-        .map((id) => state.participants.find((p) => p.id === id)?.display_name || id)
-        .slice(0, 3);
-      desc.textContent =
-        `${bookSummaryTxt} × ${names.join('、')}` +
-        (state.selectedIds.length > 3 ? ` 等 ${state.selectedIds.length} 个模型/译者` : '');
     }
   }
 
-  // --- Arena Match Loading & Rendering ---
-  async function loadNextMatch() {
-    if (!state.annotator) {
-      openModal('modalAnnotator');
+  // --- Arena Match Loading, Sentence-by-Sentence Picking & Auto-Tally ---
+  function computeLineTally() {
+    let countA = 0;
+    let countB = 0;
+    let countTie = 0;
+    const lineComments = [];
+    const sortedIdx = Array.from(state.linePicks.keys()).sort((a, b) => a - b);
+    for (const idx of sortedIdx) {
+      const pref = state.linePicks.get(idx);
+      if (pref === 'left') countA++;
+      else if (pref === 'right') countB++;
+      else if (pref === 'tie') countTie++;
+      if (pref) {
+        lineComments.push({ line_index: idx, preference: pref, comment: '' });
+      }
+    }
+    const totalPicked = countA + countB + countTie;
+    let outcome = 'none';
+    if (totalPicked > 0) {
+      if (countA > countB) outcome = 'left';
+      else if (countB > countA) outcome = 'right';
+      else outcome = 'tie';
+    }
+    const reason =
+      totalPicked > 0
+        ? `逐句累计：A ${countA} – ${countB} B${countTie > 0 ? `（${countTie} 平）` : ''}`
+        : null;
+    const signature = `${outcome}|${sortedIdx.map((i) => `${i}:${state.linePicks.get(i)}`).join(',')}`;
+    return { countA, countB, countTie, totalPicked, outcome, reason, lineComments, signature };
+  }
+
+  function renderAutoTallyDock() {
+    const statusEl = document.getElementById('autoTallyStatus');
+    const btnEl = document.getElementById('btnFinishMatchNext');
+    if (!statusEl || !btnEl) return;
+
+    const { countA, countB, countTie, totalPicked, outcome } = computeLineTally();
+    if (totalPicked === 0) {
+      statusEl.innerHTML =
+        `<span class="tally-muted">A 0 : 0 B</span>` +
+        `<span class="tally-anytime-note"><span class="hide-on-mobile">不必全选 — 随时可停或换题</span><span class="show-on-mobile">随时可停</span></span>`;
+    } else {
+      const verdictHtml =
+        outcome === 'left'
+          ? `<span class="tally-verdict verdict-left">A 更好</span>`
+          : outcome === 'right'
+            ? `<span class="tally-verdict verdict-right">B 更好</span>`
+            : `<span class="tally-verdict verdict-tie">差不多</span>`;
+      const tieHtml = countTie > 0 ? ` <span class="cnt-tie">(=${countTie})</span>` : '';
+      statusEl.innerHTML =
+        `<span class="tally-counts"><strong class="cnt-a">A ${countA}</strong> : <strong class="cnt-b">${countB} B</strong>${tieHtml}</span> ` +
+        `${verdictHtml}` +
+        `<span class="tally-anytime-note hide-on-mobile">已自动保存 · 不必全选，随时可停</span>`;
+    }
+    btnEl.innerHTML = `<span class="hide-on-mobile">完成，换下一题 →</span><span class="show-on-mobile">下一题 →</span>`;
+  }
+
+  function updateSessionCountersForActiveMatch(hasActiveVote) {
+    if (hasActiveVote && !state.currentMatchCounted) {
+      state.currentMatchCounted = true;
+      state.sessionCount += 1;
+      sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
+      if (state.annotator) {
+        state.annotator.votes_count = (state.annotator.votes_count || 0) + 1;
+        localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
+      }
+      renderAnnotatorUI();
+    } else if (!hasActiveVote && state.currentMatchCounted) {
+      state.currentMatchCounted = false;
+      state.sessionCount = Math.max(0, state.sessionCount - 1);
+      sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
+      if (state.annotator) {
+        state.annotator.votes_count = Math.max(0, (state.annotator.votes_count || 1) - 1);
+        localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
+      }
+      renderAnnotatorUI();
+    }
+  }
+
+  function enqueueVoteSync({ finalize = false, includeReveal = false } = {}) {
+    const matchSnap = state.currentMatch;
+    if (!matchSnap) return state.voteSyncChain;
+    const tally = computeLineTally();
+    const duration = Math.max(0, Date.now() - state.matchLoadedAt);
+
+    if (!finalize && !includeReveal && tally.signature === state.lastSyncedSignature) {
+      return state.voteSyncChain;
+    }
+    if (!finalize && tally.outcome === 'none' && state.lastSyncedSignature === '') {
+      return state.voteSyncChain;
+    }
+
+    const assignmentId = matchSnap.assignment_id;
+    const sigToSave = tally.outcome === 'none' ? '' : tally.signature;
+
+    state.voteSyncChain = state.voteSyncChain
+      .catch(() => null)
+      .then(async () => {
+        const res = await apiFetch('/api/match/vote', {
+          method: 'POST',
+          body: JSON.stringify({
+            assignment_id: assignmentId,
+            outcome: tally.outcome,
+            reason: tally.reason,
+            line_comments: tally.lineComments,
+            read_duration_ms: duration,
+            finalize,
+            include_reveal: includeReveal,
+          }),
+        });
+        if (state.currentMatch && state.currentMatch.assignment_id === assignmentId) {
+          state.lastSyncedSignature = sigToSave;
+        }
+        return { res, tally, matchSnap };
+      });
+
+    return state.voteSyncChain;
+  }
+
+  async function flushCurrentVoteIfNeeded() {
+    if (!state.currentMatch) return null;
+    const tally = computeLineTally();
+    if (tally.totalPicked > 0 || state.lastSyncedSignature !== '') {
+      try {
+        return await enqueueVoteSync({ finalize: true, includeReveal: false });
+      } catch {
+        return null;
+      }
+    }
+    return state.voteSyncChain.catch(() => null);
+  }
+
+  function renderLastRecapBar() {
+    const bar = document.getElementById('lastMatchRecapBar');
+    if (!bar) return;
+    const r = state.lastRecap;
+    if (!r) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
       return;
+    }
+    bar.classList.remove('hidden');
+    if (r.revoked) {
+      bar.innerHTML = `
+        <div class="recap-main">
+          <span class="recap-muted">已作废上一题投票（${escapeHtml(r.bookLabel)}）</span>
+        </div>
+        <div class="recap-actions">
+          <button type="button" class="btn-ghost btn-xs" id="btnDismissRecap">✕</button>
+        </div>
+      `;
+    } else {
+      const winTxt = r.outcome === 'left' ? 'A 更好' : r.outcome === 'right' ? 'B 更好' : '差不多';
+      const tieTxt = r.countTie > 0 ? `，${r.countTie} 平` : '';
+      bar.innerHTML = `
+        <div class="recap-main">
+          <span class="recap-badge">${escapeHtml(r.bookLabel)} · A ${r.countA} – ${r.countB} B${escapeHtml(tieTxt)}（${winTxt}）</span>
+          <span class="recap-reveal">A：<strong>${escapeHtml(r.leftName)}</strong> · B：<strong>${escapeHtml(r.rightName)}</strong></span>
+        </div>
+        <div class="recap-actions">
+          <button type="button" class="btn-ghost btn-xs btn-recap-revoke" id="btnRevokeLastRecap">作废此票</button>
+          <button type="button" class="btn-ghost btn-xs" id="btnDismissRecap">✕</button>
+        </div>
+      `;
+    }
+
+    document.getElementById('btnDismissRecap')?.addEventListener('click', () => {
+      state.lastRecap = null;
+      renderLastRecapBar();
+    });
+    document.getElementById('btnRevokeLastRecap')?.addEventListener('click', async () => {
+      if (!state.lastRecap || state.lastRecap.revoked) return;
+      const targetId = state.lastRecap.assignmentId;
+      try {
+        const res = await apiFetch('/api/match/revoke', {
+          method: 'POST',
+          body: JSON.stringify({ assignment_id: targetId }),
+        });
+        if (!res.already_revoked) {
+          state.sessionCount = Math.max(0, state.sessionCount - 1);
+          sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
+          if (state.annotator) {
+            state.annotator.votes_count = Math.max(0, (state.annotator.votes_count || 1) - 1);
+            localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
+          }
+          renderAnnotatorUI();
+        }
+        state.lastRecap.revoked = true;
+        renderLastRecapBar();
+        showToast('已作废上一题投票');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  async function finishCurrentAndLoadNext() {
+    if (state.switchingBusy) return;
+    state.switchingBusy = true;
+    const btn = document.getElementById('btnFinishMatchNext');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '加载中…';
+    }
+
+    try {
+      const matchSnap = state.currentMatch;
+      const tally = computeLineTally();
+      if (matchSnap && tally.totalPicked > 0) {
+        const out = await enqueueVoteSync({ finalize: true, includeReveal: true });
+        const rev = out?.res?.reveal;
+        const psg = matchSnap.passage;
+        state.lastRecap = {
+          assignmentId: matchSnap.assignment_id,
+          passageId: psg.id,
+          bookLabel: `《${psg.volume_label || psg.series_zh}》`,
+          outcome: tally.outcome,
+          countA: tally.countA,
+          countB: tally.countB,
+          countTie: tally.countTie,
+          leftName: rev?.left?.display_name || '译文 A',
+          rightName: rev?.right?.display_name || '译文 B',
+          revoked: false,
+        };
+      } else if (matchSnap && state.lastSyncedSignature !== '') {
+        await enqueueVoteSync({ finalize: true, includeReveal: false }).catch(() => null);
+      }
+      renderLastRecapBar();
+      await loadNextMatch({ keepRecap: true });
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      state.switchingBusy = false;
+      if (btn) btn.disabled = false;
+      renderAutoTallyDock();
+    }
+  }
+
+  async function loadNextMatch(opts = {}) {
+    if (!state.annotator) {
+      await initAnnotator();
+      if (!state.annotator) {
+        openModal('modalAnnotator');
+        return;
+      }
+    }
+
+    if (!opts.keepRecap) {
+      await flushCurrentVoteIfNeeded();
     }
 
     const alertBox = document.getElementById('arenaAlert');
@@ -623,21 +836,11 @@
     document.getElementById('paragraphRows').innerHTML =
       '<div style="padding:36px;text-align:center;color:var(--ink-muted)">正在加载盲评译文…</div>';
 
-    // Reset post-vote UI
-    state.votedReveal = null;
-    state.voteRevoked = false;
     state.peekJaRows.clear();
-    state.lineNotes.clear();
-    state.editingLineIdx = null;
-    updateLineNoteCountHint();
-    document.getElementById('voteFormArea').classList.remove('hidden');
-    document.getElementById('voteRevealArea').classList.add('hidden');
-    document.getElementById('revealBadgeA').classList.add('hidden');
-    document.getElementById('revealBadgeB').classList.add('hidden');
-    document.getElementById('voteReasonInput').value = '';
-    document.getElementById('reasonDrawer').classList.remove('mobile-open');
-    document.getElementById('btnToggleMobileReason').textContent = '+ 选填评判理由';
-    document.querySelectorAll('#quickReasonTags .tag-chip').forEach((c) => c.classList.remove('selected'));
+    state.linePicks.clear();
+    state.currentMatchCounted = false;
+    state.lastSyncedSignature = '';
+    renderAutoTallyDock();
 
     try {
       const data = await apiFetch('/api/match/next', {
@@ -653,6 +856,7 @@
       state.matchLoadedAt = Date.now();
       renderCurrentMatchMeta();
       renderMatchParagraphs();
+      renderAutoTallyDock();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       document.getElementById('paragraphRows').innerHTML = '';
@@ -665,10 +869,18 @@
     const m = state.currentMatch;
     if (!m) return;
     const p = m.passage;
-    document.getElementById('psgIdTag').textContent = p.id;
     document.getElementById('psgBookTitle').textContent = `《${p.series_zh}》`;
-    document.getElementById('psgStats').textContent = `共 ${p.line_count} 段 · 原文 ${p.char_count_ja} 字`;
-    document.getElementById('psgContextText').textContent = p.context_note || '—';
+
+    const ctxBox = document.getElementById('psgContextBox');
+    const ctxTxt = document.getElementById('psgContextText');
+    const cleanCtx = (p.context_note || '').trim();
+    if (cleanCtx && cleanCtx !== '—') {
+      ctxBox.classList.remove('hidden');
+      ctxTxt.textContent = cleanCtx;
+    } else {
+      ctxBox.classList.add('hidden');
+      ctxTxt.textContent = '';
+    }
 
     const glBox = document.getElementById('psgGlossaryList');
     const glBar = document.getElementById('psgGlossaryBar');
@@ -685,50 +897,35 @@
     }
   }
 
-  function getActiveLineCommentsArray() {
-    const out = [];
-    for (const [idx, val] of state.lineNotes.entries()) {
-      const pref = val?.preference || null;
-      const comment = (val?.comment || '').trim();
-      if (pref || comment) {
-        out.push({ line_index: idx, preference: pref, comment });
-      }
-    }
-    out.sort((a, b) => a.line_index - b.line_index);
-    return out;
+  function applyRowPickVisualState(rowEl, curPick) {
+    if (!rowEl) return;
+    rowEl.classList.toggle('row-picked-left', curPick === 'left');
+    rowEl.classList.toggle('row-picked-right', curPick === 'right');
+    rowEl.classList.toggle('row-picked-tie', curPick === 'tie');
+    rowEl.querySelectorAll('.choice-cell, .choice-tie').forEach((el) => {
+      const side = el.dataset.choice;
+      const active = side === curPick;
+      el.classList.toggle('is-picked', active);
+      el.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
   }
 
-  function updateLineNoteCountHint() {
-    const cnt = getActiveLineCommentsArray().length;
-    let badge = document.getElementById('lineNotesCountHint');
-    if (!badge) {
-      const reasonInput = document.getElementById('voteReasonInput');
-      if (reasonInput && reasonInput.parentElement) {
-        badge = document.createElement('div');
-        badge.id = 'lineNotesCountHint';
-        badge.className = 'line-notes-count-hint hidden';
-        reasonInput.parentElement.insertBefore(badge, reasonInput);
-      }
-    }
-    if (badge) {
-      if (cnt > 0) {
-        badge.textContent = `已记录 ${cnt} 处单段批注`;
-        badge.classList.remove('hidden');
-      } else {
-        badge.classList.add('hidden');
-      }
-    }
-    const mobToggle = document.getElementById('btnToggleMobileReason');
-    if (mobToggle && !document.getElementById('reasonDrawer')?.classList.contains('mobile-open')) {
-      mobToggle.textContent = cnt > 0 ? `+ 选填理由（含 ${cnt} 处单段批注）` : '+ 选填评判理由';
-    }
-  }
+  function toggleLinePick(idx, pref) {
+    if (!state.currentMatch) return;
+    const prev = state.linePicks.get(idx) || null;
+    const next = prev === pref ? null : pref;
+    if (next) state.linePicks.set(idx, next);
+    else state.linePicks.delete(idx);
 
-  function formatLinePrefLabel(pref) {
-    if (pref === 'left') return '此段 A 更好';
-    if (pref === 'right') return '此段 B 更好';
-    if (pref === 'both_bad') return '此段都有问题';
-    return '';
+    const rowEl = document.querySelector(`#paragraphRows .para-row[data-row-idx="${idx}"]`);
+    applyRowPickVisualState(rowEl, next);
+
+    const tally = computeLineTally();
+    updateSessionCountersForActiveMatch(tally.totalPicked > 0);
+    renderAutoTallyDock();
+    enqueueVoteSync({ finalize: false, includeReveal: false }).catch((err) => {
+      showToast(err.message);
+    });
   }
 
   function renderMatchParagraphs() {
@@ -741,7 +938,6 @@
     const rightList = m.right_paragraphs || [];
     const count = jaList.length;
     const isMobileViewport = window.matchMedia('(max-width: 768px)').matches;
-    const canAnnotate = !state.votedReveal;
 
     const rowsHtml = [];
     for (let i = 0; i < count; i++) {
@@ -758,82 +954,45 @@
       const showPeek = state.layout === 'two-col' && state.peekJaRows.has(i);
       const peekHtml = showPeek && !isMobileViewport ? `<div class="inline-ja-peek">${escapeHtml(ja)}</div>` : '';
 
-      const note = state.lineNotes.get(i);
-      const hasNote = Boolean(note && (note.preference || (note.comment && note.comment.trim())));
-      const isEditing = canAnnotate && state.editingLineIdx === i;
+      const curPick = state.linePicks.get(i) || null;
+      const rowPickCls =
+        curPick === 'left'
+          ? 'row-picked-left'
+          : curPick === 'right'
+            ? 'row-picked-right'
+            : curPick === 'tie'
+              ? 'row-picked-tie'
+              : '';
 
       const peekBtnHtml =
         state.layout === 'two-col'
           ? `<button type="button" class="peek-ja-trigger" data-peek-idx="${i}">${showPeek ? '收起原文' : '原文'}</button>`
           : '';
-      const noteTriggerHtml =
-        canAnnotate && !isEditing
-          ? `<button type="button" class="line-note-trigger ${hasNote ? 'has-note' : ''}" data-note-idx="${i}" title="可选：针对这一段单独评价"><span class="trig-full">${
-              hasNote ? '✓ 已点评' : '+ 点评此段'
-            }</span><span class="trig-short">${hasNote ? '✓已评' : '+点评'}</span></button>`
-          : '';
-
-      let bottomBarHtml = '';
-      if (isEditing) {
-        const curPref = note?.preference || '';
-        const curComment = note?.comment || '';
-        bottomBarHtml = `
-          <div class="line-note-editor" data-editor-idx="${i}">
-            <div class="line-note-Controls">
-              <span class="line-note-lbl">第 ${i + 1} 段单句评价：</span>
-              <div class="line-pref-group">
-                <button type="button" class="line-pref-btn ${curPref === 'left' ? 'active-left' : ''}" data-pref="left">A 更好</button>
-                <button type="button" class="line-pref-btn ${curPref === 'right' ? 'active-right' : ''}" data-pref="right">B 更好</button>
-                <button type="button" class="line-pref-btn ${curPref === 'both_bad' ? 'active-bad' : ''}" data-pref="both_bad">都有硬伤</button>
-              </div>
-              <input
-                type="text"
-                class="line-note-input"
-                maxlength="300"
-                value="${escapeHtml(curComment)}"
-                placeholder="选填批注…"
-              />
-              <div class="line-note-btns">
-                <button type="button" class="btn-ghost btn-xs line-note-done">收起</button>
-                <button type="button" class="btn-ghost btn-xs line-note-clear">清除</button>
-              </div>
-            </div>
-          </div>
-        `;
-      } else if (hasNote) {
-        const prefTxt = formatLinePrefLabel(note.preference);
-        const cmtTxt = (note.comment || '').trim();
-        bottomBarHtml = `
-          <div class="line-note-saved ${canAnnotate ? 'clickable' : ''}" data-saved-idx="${i}" title="${
-            canAnnotate ? '点击修改此段批注' : ''
-          }">
-            <span class="saved-tag-head">第 ${i + 1} 段批注</span>
-            ${prefTxt ? `<span class="saved-pref-pill pref-${escapeHtml(note.preference)}">${escapeHtml(prefTxt)}</span>` : ''}
-            ${cmtTxt ? `<span class="saved-cmt-text">${escapeHtml(cmtTxt)}</span>` : ''}
-          </div>
-        `;
-      }
 
       rowsHtml.push(`
-        <div class="para-row ${showPeek ? 'peek-open' : ''} ${hasNote ? 'row-has-note' : ''}" data-row-idx="${i}">
+        <div class="para-row ${showPeek ? 'peek-open' : ''} ${rowPickCls}" data-row-idx="${i}">
           <div class="cell-num">
             <span class="num-left-wrap">
               <span class="num-idx">${i + 1}</span>
               ${peekBtnHtml}
             </span>
-            ${noteTriggerHtml}
           </div>
           <div class="cell-ja">${escapeHtml(ja)}</div>
-          <div class="cell-a reading-text">${htmlA}${peekHtml}</div>
-          <div class="cell-b reading-text">${htmlB}</div>
-          ${bottomBarHtml}
+          <div class="cell-a reading-text choice-cell ${curPick === 'left' ? 'is-picked' : ''}" data-choice="left" data-row="${i}" role="button" tabindex="0" aria-pressed="${curPick === 'left' ? 'true' : 'false'}">
+            <span class="choice-mark mark-a" aria-hidden="true">A</span>
+            <div class="choice-body">${htmlA}${peekHtml}</div>
+          </div>
+          <button type="button" class="choice-tie ${curPick === 'tie' ? 'is-picked' : ''}" data-choice="tie" data-row="${i}" title="两句差不多" aria-label="差不多" aria-pressed="${curPick === 'tie' ? 'true' : 'false'}">=</button>
+          <div class="cell-b reading-text choice-cell ${curPick === 'right' ? 'is-picked' : ''}" data-choice="right" data-row="${i}" role="button" tabindex="0" aria-pressed="${curPick === 'right' ? 'true' : 'false'}">
+            <span class="choice-mark mark-b" aria-hidden="true">B</span>
+            <div class="choice-body">${htmlB}</div>
+          </div>
         </div>
       `);
     }
 
     container.innerHTML = rowsHtml.join('');
 
-    // Wire peek triggers
     container.querySelectorAll('.peek-ja-trigger').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -844,218 +1003,42 @@
       });
     });
 
-    // Wire line note open triggers & saved chips
-    container.querySelectorAll('.line-note-trigger').forEach((btn) => {
+    container.querySelectorAll('.choice-tie').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        state.editingLineIdx = parseInt(btn.dataset.noteIdx, 10);
-        renderMatchParagraphs();
+        const idx = parseInt(btn.dataset.row, 10);
+        toggleLinePick(idx, 'tie');
       });
     });
 
-    container.querySelectorAll('.line-note-saved.clickable').forEach((bar) => {
-      bar.addEventListener('click', () => {
-        state.editingLineIdx = parseInt(bar.dataset.savedIdx, 10);
-        renderMatchParagraphs();
+    container.querySelectorAll('.choice-cell').forEach((cell) => {
+      let downX = 0;
+      let downY = 0;
+      cell.addEventListener('mousedown', (ev) => {
+        downX = ev.clientX;
+        downY = ev.clientY;
       });
-    });
-
-    // Wire active inline editor without re-rendering on keystrokes (preserves IME!)
-    const activeEditor = container.querySelector('.line-note-editor');
-    if (activeEditor) {
-      const idx = parseInt(activeEditor.dataset.editorIdx, 10);
-      const inputEl = activeEditor.querySelector('.line-note-input');
-      const ensureEntry = () => {
-        if (!state.lineNotes.has(idx)) {
-          state.lineNotes.set(idx, { preference: null, comment: '' });
-        }
-        return state.lineNotes.get(idx);
-      };
-
-      inputEl.addEventListener('input', () => {
-        const entry = ensureEntry();
-        entry.comment = inputEl.value;
-        updateLineNoteCountHint();
+      cell.addEventListener('click', (ev) => {
+        if (ev.target.closest('button, a, .inline-ja-peek')) return;
+        const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
+        const sel = window.getSelection ? String(window.getSelection() || '').trim() : '';
+        if (moved > 6 && sel.length > 0) return;
+        const idx = parseInt(cell.dataset.row, 10);
+        toggleLinePick(idx, cell.dataset.choice);
       });
-
-      inputEl.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
+      cell.addEventListener('keydown', (ev) => {
+        if (ev.key === ' ' || ev.key === 'Enter') {
           ev.preventDefault();
-          state.editingLineIdx = null;
-          renderMatchParagraphs();
-        } else if (ev.key === 'Escape') {
-          state.editingLineIdx = null;
-          renderMatchParagraphs();
+          const idx = parseInt(cell.dataset.row, 10);
+          toggleLinePick(idx, cell.dataset.choice);
         }
       });
-
-      activeEditor.querySelectorAll('.line-pref-btn').forEach((pBtn) => {
-        pBtn.addEventListener('click', () => {
-          const entry = ensureEntry();
-          const pVal = pBtn.dataset.pref;
-          entry.preference = entry.preference === pVal ? null : pVal;
-          updateLineNoteCountHint();
-          renderMatchParagraphs();
-        });
-      });
-
-      activeEditor.querySelector('.line-note-done').addEventListener('click', () => {
-        state.editingLineIdx = null;
-        renderMatchParagraphs();
-      });
-
-      activeEditor.querySelector('.line-note-clear').addEventListener('click', () => {
-        state.lineNotes.delete(idx);
-        state.editingLineIdx = null;
-        updateLineNoteCountHint();
-        renderMatchParagraphs();
-      });
-    }
-  }
-
-  async function submitVote(outcome) {
-    if (!state.currentMatch || state.votedReveal || state.votingBusy) return;
-    state.votingBusy = true;
-
-    const selectedTags = Array.from(document.querySelectorAll('#quickReasonTags .tag-chip.selected')).map(
-      (el) => el.dataset.tag
-    );
-    const freeText = document.getElementById('voteReasonInput').value.trim();
-    const combinedReason = [...selectedTags, freeText].filter(Boolean).join('；');
-    const lineComments = getActiveLineCommentsArray();
-    const duration = Math.max(0, Date.now() - state.matchLoadedAt);
-
-    try {
-      const res = await apiFetch('/api/match/vote', {
-        method: 'POST',
-        body: JSON.stringify({
-          assignment_id: state.currentMatch.assignment_id,
-          outcome,
-          reason: combinedReason || null,
-          line_comments: lineComments.length > 0 ? lineComments : undefined,
-          read_duration_ms: duration,
-        }),
-      });
-
-      state.votedReveal = res.reveal;
-      state.editingLineIdx = null;
-      state.sessionCount += 1;
-      sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
-      if (state.annotator) {
-        state.annotator.votes_count = (state.annotator.votes_count || 0) + 1;
-        localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
-      }
-      renderAnnotatorUI();
-      renderMatchParagraphs();
-      renderVoteReveal(outcome, res.reveal);
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      state.votingBusy = false;
-    }
-  }
-
-  function describeParticipantMeta(p) {
-    if (!p) return '';
-    const scoreTxt = (p.matches_count ?? 1) > 0 ? `当前评分 ${p.elo_rating}` : '首场定级中';
-    if (p.model_tier === 'fan') {
-      return `个人译者 · ${scoreTxt}`;
-    }
-    if (p.kind === 'tw_translator') {
-      return `台版官翻 · ${scoreTxt}`;
-    }
-    if (p.model_tier === 'local') {
-      return `本地专模 · ${scoreTxt}`;
-    }
-    const sub = p.source === 'community' && p.submitter_name ? ` · @${p.submitter_name} 提交` : '';
-    return `${p.source === 'community' ? '社区模型' : '旗舰 AI'}${sub} · ${scoreTxt}`;
-  }
-
-  function renderVoteReveal(outcome, reveal) {
-    document.getElementById('voteFormArea').classList.add('hidden');
-    const revArea = document.getElementById('voteRevealArea');
-    revArea.classList.remove('hidden');
-
-    const left = reveal?.left;
-    const right = reveal?.right;
-
-    document.getElementById('revealNameLeft').textContent = left?.display_name || '未知';
-    document.getElementById('revealMetaLeft').textContent = describeParticipantMeta(left);
-    document.getElementById('revealNameRight').textContent = right?.display_name || '未知';
-    document.getElementById('revealMetaRight').textContent = describeParticipantMeta(right);
-
-    const cardL = document.getElementById('revealCardLeft');
-    const cardR = document.getElementById('revealCardRight');
-    cardL.classList.toggle('winner', outcome === 'left');
-    cardR.classList.toggle('winner', outcome === 'right');
-
-    const centerLbl = document.getElementById('revealOutcomeLabel');
-    centerLbl.classList.remove('is-revoked');
-    centerLbl.textContent =
-      outcome === 'left' ? '你选择了：译文 A 更好' : outcome === 'right' ? '你选择了：译文 B 更好' : '你选择了：两者差不多';
-
-    const btnRevoke = document.getElementById('btnRevokeVote');
-    if (btnRevoke) {
-      btnRevoke.disabled = false;
-      btnRevoke.textContent = '作废此票';
-    }
-
-    const badgeA = document.getElementById('revealBadgeA');
-    const badgeB = document.getElementById('revealBadgeB');
-    badgeA.textContent = left?.display_name || '';
-    badgeB.textContent = right?.display_name || '';
-    badgeA.classList.remove('hidden');
-    badgeB.classList.remove('hidden');
-
-    // Also show exact volume title now that identity is revealed
-    if (state.currentMatch?.passage?.volume_label) {
-      document.getElementById('psgBookTitle').textContent = `《${state.currentMatch.passage.volume_label}》`;
-    }
-  }
-
-  async function revokeCurrentVote() {
-    if (!state.currentMatch || !state.votedReveal || state.voteRevoked || state.revokingBusy) return;
-    const btnRevoke = document.getElementById('btnRevokeVote');
-    state.revokingBusy = true;
-    if (btnRevoke) btnRevoke.disabled = true;
-
-    try {
-      const res = await apiFetch('/api/match/revoke', {
-        method: 'POST',
-        body: JSON.stringify({ assignment_id: state.currentMatch.assignment_id }),
-      });
-
-      state.voteRevoked = true;
-      if (!res.already_revoked) {
-        state.sessionCount = Math.max(0, state.sessionCount - 1);
-        sessionStorage.setItem(STORAGE_KEYS.sessionCount, String(state.sessionCount));
-        if (state.annotator) {
-          state.annotator.votes_count = Math.max(0, (state.annotator.votes_count || 1) - 1);
-          localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(state.annotator));
-        }
-      }
-      renderAnnotatorUI();
-
-      document.getElementById('revealCardLeft').classList.remove('winner');
-      document.getElementById('revealCardRight').classList.remove('winner');
-      const centerLbl = document.getElementById('revealOutcomeLabel');
-      centerLbl.textContent = '已作废此票（不计入统计）';
-      centerLbl.classList.add('is-revoked');
-      if (btnRevoke) {
-        btnRevoke.textContent = '已作废';
-        btnRevoke.disabled = true;
-      }
-      showToast('已作废并删除此票');
-    } catch (err) {
-      if (btnRevoke) btnRevoke.disabled = false;
-      showToast(err.message);
-    } finally {
-      state.revokingBusy = false;
-    }
+    });
   }
 
   // --- Session Summary Modal ---
   async function showSessionSummary() {
+    await flushCurrentVoteIfNeeded();
     if (state.sessionCount === 0) {
       showToast('本轮尚未提交评判');
       return;
@@ -1119,9 +1102,11 @@
                         ? '[A好]'
                         : lc.preference === 'right'
                           ? '[B好]'
-                          : lc.preference === 'both_bad'
-                            ? '[都有问题]'
-                            : '';
+                          : lc.preference === 'tie'
+                            ? '[平]'
+                            : lc.preference === 'both_bad'
+                              ? '[都有问题]'
+                              : '';
                     return `第${lc.line_index + 1}段${pTag}${lc.comment ? '：' + lc.comment : ''}`;
                   })
                   .join('；')
@@ -1334,10 +1319,17 @@
 
   // --- Parallel Corpus Book Suggestions / Wishlist ---
   function switchTab(tabName) {
+    const prevTab = state.tab;
     state.tab = tabName;
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
-    if (tabName === 'leaderboard') loadLeaderboard();
+    if (prevTab === 'arena' && tabName !== 'arena') {
+      flushCurrentVoteIfNeeded().then(() => {
+        if (tabName === 'leaderboard') loadLeaderboard();
+      });
+    } else if (tabName === 'leaderboard') {
+      loadLeaderboard();
+    }
     if (tabName === 'books') loadCorpusCatalog();
     if (tabName === 'admin' && state.adminToken) loadAdminOverview();
   }
@@ -1640,7 +1632,11 @@
     const btn = document.getElementById('btnSubmitCustomBook');
     const series_ja = jaInput.value.trim();
     const bookwalker_url = urlInput.value.trim();
-    if (!series_ja || !bookwalker_url) return;
+    if (!series_ja && !bookwalker_url) {
+      showToast('请填写书名或作品链接');
+      jaInput.focus();
+      return;
+    }
 
     btn.disabled = true;
     try {
@@ -2616,7 +2612,6 @@
     document.getElementById('btnDiffHighlight').addEventListener('click', (ev) => {
       state.diffEnabled = !state.diffEnabled;
       ev.currentTarget.classList.toggle('active', state.diffEnabled);
-      ev.currentTarget.textContent = state.diffEnabled ? '差异标示：开' : '差异标示：关';
       renderMatchParagraphs();
     });
 
@@ -2768,29 +2763,8 @@
       loadNextMatch();
     });
 
-    // Quick Reason Tags & Vote Buttons
-    document.querySelectorAll('#quickReasonTags .tag-chip').forEach((chip) => {
-      chip.addEventListener('click', () => chip.classList.toggle('selected'));
-    });
-
-    document.querySelectorAll('.vote-btn').forEach((btn) => {
-      btn.addEventListener('click', () => submitVote(btn.dataset.outcome));
-    });
-
-    document.getElementById('btnSkipMatch').addEventListener('click', () => loadNextMatch());
-    document.getElementById('btnSkipMatchMobile').addEventListener('click', () => loadNextMatch());
-    document.getElementById('btnToggleMobileReason').addEventListener('click', (ev) => {
-      const drawer = document.getElementById('reasonDrawer');
-      const isOpen = drawer.classList.toggle('mobile-open');
-      ev.currentTarget.textContent = isOpen ? '收起评判理由' : '+ 选填评判理由';
-      if (isOpen) {
-        document.getElementById('voteReasonInput').focus();
-      }
-    });
-    document.getElementById('btnNextMatch').addEventListener('click', () => loadNextMatch());
-    document.getElementById('btnRevokeVote').addEventListener('click', () => revokeCurrentVote());
+    document.getElementById('btnFinishMatchNext').addEventListener('click', () => finishCurrentAndLoadNext());
     document.getElementById('btnFinishSession').addEventListener('click', () => showSessionSummary());
-    document.getElementById('btnFinishFromReveal').addEventListener('click', () => showSessionSummary());
     document.getElementById('btnStartNewSession').addEventListener('click', () => resetNewSession());
 
     // Keyboard shortcuts
@@ -2801,18 +2775,20 @@
       if (!document.getElementById('modalAnnotator').classList.contains('hidden')) return;
       if (!document.getElementById('modalSessionSummary').classList.contains('hidden')) return;
 
-      if (!state.votedReveal) {
-        if (ev.key === '1' || ev.key === 'ArrowLeft') submitVote('left');
-        else if (ev.key === '2' || ev.key === 'ArrowDown') submitVote('tie');
-        else if (ev.key === '3' || ev.key === 'ArrowRight') submitVote('right');
-      } else if (ev.key === 'Enter' || ev.key === ' ') {
+      if (ev.key === 'Enter') {
         ev.preventDefault();
-        loadNextMatch();
+        finishCurrentAndLoadNext();
       }
     });
 
     // Annotator Modal
-    document.getElementById('btnAnnotatorBadge').addEventListener('click', () => openModal('modalAnnotator'));
+    document.getElementById('btnAnnotatorBadge').addEventListener('click', () => {
+      if (state.annotator?.nickname) {
+        const inp = document.getElementById('inputNewNickname');
+        if (inp && !inp.value.trim()) inp.value = state.annotator.nickname;
+      }
+      openModal('modalAnnotator');
+    });
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
     });
@@ -2822,15 +2798,23 @@
       const nickname = document.getElementById('inputNewNickname').value.trim();
       if (!nickname) return;
       try {
-        const res = await apiFetch('/api/annotator/register', {
-          method: 'POST',
-          body: JSON.stringify({ nickname }),
-        });
+        let res;
+        if (state.annotator?.recovery_code) {
+          res = await apiFetch('/api/annotator/recover', {
+            method: 'POST',
+            body: JSON.stringify({ recovery_code: state.annotator.recovery_code, nickname }),
+          });
+        } else {
+          res = await apiFetch('/api/annotator/register', {
+            method: 'POST',
+            body: JSON.stringify({ nickname }),
+          });
+        }
         state.annotator = res;
         localStorage.setItem(STORAGE_KEYS.annotator, JSON.stringify(res));
         renderAnnotatorUI();
         closeModal('modalAnnotator');
-        showToast(`欢迎，${res.nickname}！恢复码已自动保存在本机`);
+        showToast(`已保存昵称：${res.nickname}`);
         if (!state.currentMatch) loadNextMatch();
       } catch (err) {
         showToast(err.message);
@@ -2923,10 +2907,8 @@
     if (state.annotator) {
       loadNextMatch();
     } else {
-      document.getElementById('psgIdTag').textContent = '待开始';
-      document.getElementById('psgBookTitle').textContent = '设置昵称 ID 后即可开始盲评';
-      document.getElementById('paragraphRows').innerHTML =
-        '<div style="padding:44px;text-align:center;color:var(--ink-secondary)">设置昵称 ID 后即可开始盲评。</div>';
+      document.getElementById('psgBookTitle').textContent = '设置昵称后开始';
+      document.getElementById('paragraphRows').innerHTML = '';
       openModal('modalAnnotator');
     }
   })();

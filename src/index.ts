@@ -117,7 +117,7 @@ function checkAdminAuth(req: Request, env: Env): boolean {
 function normalizeBookWalkerUrl(rawInput: string): { url: string; canonicalKey: string } | { error: string } {
   let s = (rawInput || '').trim();
   if (!s) {
-    return { error: '请填写 BookWalker 链接' };
+    return { error: '请填写书籍链接' };
   }
   if (!/^https?:\/\//i.test(s)) {
     s = `https://${s}`;
@@ -126,28 +126,28 @@ function normalizeBookWalkerUrl(rawInput: string): { url: string; canonicalKey: 
   try {
     u = new URL(s);
   } catch {
-    return { error: 'BookWalker 链接格式无效' };
+    return { error: '链接格式无效' };
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') {
-    return { error: 'BookWalker 链接协议无效' };
+    return { error: '链接协议无效' };
   }
   u.protocol = 'https:';
   const host = u.hostname.toLowerCase();
-  const isJpBw =
-    host === 'bookwalker.jp' || (host.endsWith('.bookwalker.jp') && host !== 'global.bookwalker.jp');
-  if (!isJpBw) {
-    return { error: '仅支持 bookwalker.jp 链接' };
+  if (!host.includes('.')) {
+    return { error: '链接域名无效' };
   }
   const cleanPath = u.pathname.replace(/\/+$/, '');
-  if (!cleanPath || cleanPath.length < 2) {
-    return { error: '请填写具体书籍或系列页面的 BookWalker 链接' };
+  if ((!cleanPath || cleanPath.length < 2) && !u.search) {
+    return { error: '请填写具体作品页面的链接' };
   }
   const fullUrl = u.toString();
   if (fullUrl.length > 300) {
-    return { error: '链接长度超出限制' };
+    return { error: '链接长度超出限制（最多 300 字符）' };
   }
   const lowerPath = cleanPath.toLowerCase();
-  const canonicalKey = lowerPath.startsWith('/search') ? `${host}${lowerPath}${u.search}` : `${host}${lowerPath}`;
+  const isJpBw = host === 'bookwalker.jp' || (host.endsWith('.bookwalker.jp') && host !== 'global.bookwalker.jp');
+  const canonicalKey =
+    isJpBw && !lowerPath.startsWith('/search') ? `${host}${lowerPath}` : `${host}${lowerPath}${u.search}`;
   return { url: fullUrl, canonicalKey };
 }
 
@@ -510,33 +510,73 @@ export default {
         }
 
         const body = (await req.json()) as Record<string, unknown>;
-        const rawJa = String(body.series_ja ?? '')
+        let rawJa = String(body.series_ja ?? body.title ?? '')
           .replace(/[\r\n\t]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
-        const cleanedJa = rawJa.replace(/^[《『「【]+|[》』」】]+$/g, '').trim();
-        if (cleanedJa.length < 2 || cleanedJa.length > 120) {
-          return jsonResp({ error: '请填写有效的日文书名（2–120 字）' }, 400);
+        let rawUrl = String(body.bookwalker_url ?? body.source_url ?? '').trim();
+
+        if (
+          !rawUrl &&
+          rawJa &&
+          (/^https?:\/\//i.test(rawJa) || /^(www\.|[a-z0-9-]+\.(jp|com|cn|net|org|tv|me|cc)\/\S+)/i.test(rawJa))
+        ) {
+          rawUrl = rawJa;
+          rawJa = '';
         }
 
-        const bw = normalizeBookWalkerUrl(String(body.bookwalker_url ?? ''));
-        if ('error' in bw) {
-          return jsonResp({ error: bw.error }, 400);
+        let cleanedJa = rawJa.replace(/^[《『「【"']+|[》』」】"']+$/g, '').trim();
+        if (cleanedJa.length > 120) {
+          cleanedJa = cleanedJa.slice(0, 120).trim();
         }
 
-        const nfkcJa = cleanedJa.normalize('NFKC').trim();
-        let matchedRow = await env.DB.prepare(
-          `SELECT series_ja, title_zh, source, bookwalker_url
-           FROM corpus_series
-           WHERE LOWER(series_ja) IN (LOWER(?), LOWER(?))
-              OR LOWER(title_zh) IN (LOWER(?), LOWER(?))
-              OR bookwalker_url = ?
-           LIMIT 1`
-        )
-          .bind(cleanedJa, nfkcJa, cleanedJa, nfkcJa, bw.url)
-          .first<{ series_ja: string; title_zh: string; source: string | null; bookwalker_url: string | null }>();
+        let parsedUrl: { url: string; canonicalKey: string } | null = null;
+        if (rawUrl) {
+          const bw = normalizeBookWalkerUrl(rawUrl);
+          if ('error' in bw) {
+            return jsonResp({ error: bw.error }, 400);
+          }
+          parsedUrl = bw;
+        }
 
-        if (!matchedRow) {
+        if (!cleanedJa && !parsedUrl) {
+          return jsonResp({ error: '请填写书名或作品链接' }, 400);
+        }
+
+        let derivedLabel = '';
+        if (!cleanedJa && parsedUrl) {
+          try {
+            const u = new URL(parsedUrl.url);
+            const hostClean = u.hostname.replace(/^www\./i, '');
+            let pathClean = u.pathname.replace(/\/+$/, '');
+            try {
+              pathClean = decodeURIComponent(pathClean);
+            } catch {
+              // keep raw
+            }
+            derivedLabel = `${hostClean}${pathClean}${u.search}`.slice(0, 120);
+          } catch {
+            derivedLabel = parsedUrl.url.slice(0, 120);
+          }
+        }
+
+        const nfkcJa = (cleanedJa || derivedLabel).normalize('NFKC').trim();
+        let matchedRow: { series_ja: string; title_zh: string; source: string | null; bookwalker_url: string | null } | null =
+          null;
+
+        if (cleanedJa) {
+          matchedRow = await env.DB.prepare(
+            `SELECT series_ja, title_zh, source, bookwalker_url
+             FROM corpus_series
+             WHERE LOWER(series_ja) IN (LOWER(?), LOWER(?))
+                OR LOWER(title_zh) IN (LOWER(?), LOWER(?))
+             LIMIT 1`
+          )
+            .bind(cleanedJa, nfkcJa, cleanedJa, nfkcJa)
+            .first<{ series_ja: string; title_zh: string; source: string | null; bookwalker_url: string | null }>();
+        }
+
+        if (!matchedRow && parsedUrl) {
           const { results: customRows } = await env.DB.prepare(
             `SELECT series_ja, title_zh, source, bookwalker_url
              FROM corpus_series
@@ -545,7 +585,7 @@ export default {
           for (const cr of customRows) {
             if (!cr.bookwalker_url) continue;
             const parsed = normalizeBookWalkerUrl(cr.bookwalker_url);
-            if (!('error' in parsed) && parsed.canonicalKey === bw.canonicalKey) {
+            if (!('error' in parsed) && parsed.canonicalKey === parsedUrl.canonicalKey) {
               matchedRow = cr;
               break;
             }
@@ -555,9 +595,9 @@ export default {
         const now = new Date().toISOString();
 
         if (matchedRow) {
-          if (!matchedRow.bookwalker_url) {
+          if (!matchedRow.bookwalker_url && parsedUrl) {
             await env.DB.prepare(`UPDATE corpus_series SET bookwalker_url = ? WHERE series_ja = ?`)
-              .bind(bw.url, matchedRow.series_ja)
+              .bind(parsedUrl.url, matchedRow.series_ja)
               .run();
           }
 
@@ -590,7 +630,7 @@ export default {
             series_ja: matchedRow.series_ja,
             title_zh: matchedRow.title_zh,
             source: matchedRow.source || 'corpus',
-            bookwalker_url: matchedRow.bookwalker_url || bw.url,
+            bookwalker_url: matchedRow.bookwalker_url || (parsedUrl ? parsedUrl.url : null),
             voted: true,
             votes_count: cntRow?.cnt ?? 1,
           });
@@ -606,31 +646,34 @@ export default {
           .bind(voter.voterKey, since24h)
           .first<{ cnt: number }>();
 
-        if ((quotaRow?.cnt ?? 0) >= 20) {
+        if ((quotaRow?.cnt ?? 0) >= 30) {
           return jsonResp({ error: '单日提名书单外新书数量已达上限' }, 429);
         }
+
+        const finalKey = (cleanedJa || derivedLabel).slice(0, 120);
+        const finalUrl = parsedUrl ? parsedUrl.url : null;
 
         await env.DB.batch([
           env.DB.prepare(
             `INSERT INTO corpus_series
              (series_ja, title_zh, search_aliases, vol_count, translators_text, source, bookwalker_url, created_at)
              VALUES (?, ?, '', 0, '', 'custom', ?, ?)`
-          ).bind(cleanedJa, cleanedJa, bw.url, now),
+          ).bind(finalKey, finalKey, finalUrl, now),
           env.DB.prepare(
             `INSERT INTO book_suggestion_votes
              (id, series_ja, voter_key, annotator_id, voter_nickname, note, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
-          ).bind(crypto.randomUUID(), cleanedJa, voter.voterKey, voter.annotatorId, voter.nickname, now, now),
+          ).bind(crypto.randomUUID(), finalKey, voter.voterKey, voter.annotatorId, voter.nickname, now, now),
         ]);
 
         return jsonResp({
           ok: true,
           created: true,
           existed: false,
-          series_ja: cleanedJa,
-          title_zh: cleanedJa,
+          series_ja: finalKey,
+          title_zh: finalKey,
           source: 'custom',
-          bookwalker_url: bw.url,
+          bookwalker_url: finalUrl,
           voted: true,
           votes_count: 1,
         });
@@ -786,7 +829,9 @@ export default {
 
         const body = (await req.json()) as Record<string, unknown>;
         const assignmentId = String(body.assignment_id ?? '').trim();
-        const outcome = String(body.outcome ?? '').trim() as 'left' | 'right' | 'tie';
+        const outcome = String(body.outcome ?? '').trim() as 'left' | 'right' | 'tie' | 'none';
+        const finalize = Boolean(body.finalize);
+        const includeReveal = body.include_reveal === undefined ? true : Boolean(body.include_reveal);
         const reason = body.reason ? String(body.reason).trim().slice(0, 1000) : null;
         const readDurationMs =
           typeof body.read_duration_ms === 'number' && body.read_duration_ms >= 0
@@ -796,11 +841,11 @@ export default {
         let lineCommentsJson: string | null = null;
         if (Array.isArray(body.line_comments)) {
           const cleaned = (body.line_comments as Array<Record<string, unknown>>)
-            .slice(0, 60)
+            .slice(0, 80)
             .map((item) => {
               const lineIndex = typeof item.line_index === 'number' ? Math.floor(item.line_index) : -1;
               const prefRaw = item.preference ? String(item.preference).trim() : '';
-              const preference = ['left', 'right', 'both_bad'].includes(prefRaw) ? prefRaw : null;
+              const preference = ['left', 'right', 'tie', 'both_bad'].includes(prefRaw) ? prefRaw : null;
               const comment = item.comment ? String(item.comment).trim().slice(0, 300) : '';
               return { line_index: lineIndex, preference, comment };
             })
@@ -810,7 +855,7 @@ export default {
           }
         }
 
-        if (!assignmentId || !['left', 'right', 'tie'].includes(outcome)) {
+        if (!assignmentId || !['left', 'right', 'tie', 'none'].includes(outcome)) {
           return jsonResp({ error: '投票参数不完整或无效' }, 400);
         }
 
@@ -835,9 +880,40 @@ export default {
           return jsonResp({ error: '该题投票已作废，无法重新计票' }, 400);
         }
 
-        if (asg.status === 'assigned') {
+        const existingVote = await env.DB.prepare(
+          `SELECT id FROM votes WHERE assignment_id = ? AND annotator_id = ?`
+        )
+          .bind(asg.id, ann.id)
+          .first<{ id: string }>();
+
+        const now = new Date().toISOString();
+
+        if (outcome === 'none') {
+          if (existingVote) {
+            await env.DB.batch([
+              env.DB.prepare(`DELETE FROM votes WHERE id = ?`).bind(existingVote.id),
+              env.DB.prepare(`UPDATE match_assignments SET status = 'assigned' WHERE id = ?`).bind(asg.id),
+              env.DB.prepare(
+                `UPDATE annotators SET votes_count = MAX(0, votes_count - 1), last_seen_at = ? WHERE id = ?`
+              ).bind(now, ann.id),
+            ]);
+            if (finalize) {
+              await recomputeAndPersistRatings(env.DB);
+            } else {
+              ctx.waitUntil(recomputeAndPersistRatings(env.DB));
+            }
+          }
+          return jsonResp({
+            ok: true,
+            outcome: 'none',
+            cleared: true,
+            had_vote: Boolean(existingVote),
+            reveal: null,
+          });
+        }
+
+        if (!existingVote) {
           const voteId = crypto.randomUUID();
-          const now = new Date().toISOString();
           await env.DB.batch([
             env.DB.prepare(
               `INSERT INTO votes
@@ -866,43 +942,62 @@ export default {
               ann.id
             ),
           ]);
+        } else {
+          await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE votes
+               SET outcome = ?, reason = ?, line_comments_json = ?, read_duration_ms = ?, synced_to_hf = 0
+               WHERE id = ?`
+            ).bind(outcome, reason, lineCommentsJson, readDurationMs, existingVote.id),
+            env.DB.prepare(`UPDATE match_assignments SET status = 'voted' WHERE id = ?`).bind(asg.id),
+            env.DB.prepare(`UPDATE annotators SET last_seen_at = ? WHERE id = ?`).bind(now, ann.id),
+          ]);
+        }
 
-          // Update Bradley-Terry ratings & dynamic translator weights in background (or inline fast!)
+        if (finalize) {
+          await recomputeAndPersistRatings(env.DB);
+        } else {
           ctx.waitUntil(recomputeAndPersistRatings(env.DB));
         }
 
-        // Reveal identities of Left and Right now that vote is locked!
-        const { results: partRows } = await env.DB.prepare(`SELECT * FROM participants WHERE id IN (?, ?)`)
-          .bind(asg.left_participant_id, asg.right_participant_id)
-          .all<ParticipantRow>();
-        const pMap = new Map<string, ParticipantRow>();
-        for (const r of partRows) pMap.set(r.id, r);
+        let reveal: { left: unknown; right: unknown } | null = null;
+        if (includeReveal) {
+          const { results: partRows } = await env.DB.prepare(`SELECT * FROM participants WHERE id IN (?, ?)`)
+            .bind(asg.left_participant_id, asg.right_participant_id)
+            .all<ParticipantRow>();
+          const pMap = new Map<string, ParticipantRow>();
+          for (const r of partRows) pMap.set(r.id, r);
 
-        const formatParticipant = (p?: ParticipantRow) =>
-          p
-            ? {
-                id: p.id,
-                display_name: p.display_name,
-                kind: p.kind,
-                model_tier: getParticipantTier(p),
-                in_default_pool: (p.in_default_pool ?? 1) !== 0,
-                model_name: p.model_name,
-                reasoning_effort: p.reasoning_effort,
-                translator_name: p.translator_name,
-                source: p.source,
-                submitter_name: p.submitter_name,
-                elo_rating: p.elo_rating,
-                matches_count: p.matches_count,
-              }
-            : null;
+          const formatParticipant = (p?: ParticipantRow) =>
+            p
+              ? {
+                  id: p.id,
+                  display_name: p.display_name,
+                  kind: p.kind,
+                  model_tier: getParticipantTier(p),
+                  in_default_pool: (p.in_default_pool ?? 1) !== 0,
+                  model_name: p.model_name,
+                  reasoning_effort: p.reasoning_effort,
+                  translator_name: p.translator_name,
+                  source: p.source,
+                  submitter_name: p.submitter_name,
+                  elo_rating: p.elo_rating,
+                  matches_count: p.matches_count,
+                }
+              : null;
+
+          reveal = {
+            left: formatParticipant(pMap.get(asg.left_participant_id)),
+            right: formatParticipant(pMap.get(asg.right_participant_id)),
+          };
+        }
 
         return jsonResp({
           ok: true,
           outcome,
-          reveal: {
-            left: formatParticipant(pMap.get(asg.left_participant_id)),
-            right: formatParticipant(pMap.get(asg.right_participant_id)),
-          },
+          created: !existingVote,
+          updated: Boolean(existingVote),
+          reveal,
         });
       }
 

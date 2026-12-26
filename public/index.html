@@ -16,7 +16,7 @@
           <button class="nav-btn" data-tab="leaderboard" type="button">排行榜</button>
           <button class="nav-btn" data-tab="books" type="button">提名书籍</button>
           <button class="nav-btn" data-tab="agent" type="button">提交译文</button>
-          <button class="nav-btn" data-tab="admin" type="button">审核与同步</button>
+          <button class="nav-btn" data-tab="admin" type="button">管理</button>
         </nav>
       </div>
       <div class="user-controls">
@@ -32,21 +32,38 @@
   <main class="container">
     <!-- TAB 1: BLIND COMPARISON ARENA -->
     <section id="tab-arena" class="tab-panel active">
-      <!-- Session & Filter Control Bar -->
-      <div class="arena-control-card">
+      <div class="arena-control-card" id="passageMetaCard">
         <div class="arena-control-top">
-          <div class="mode-summary">
-            <span class="badge-mode" id="filterModeBadge">默认抽样</span>
-            <span class="mode-desc" id="filterModeDesc">50% 台版 vs 旗舰 AI · 50% 旗舰 AI 对战</span>
+          <div class="meta-book-info">
+            <span class="passage-book-title" id="psgBookTitle">…</span>
             <div class="filter-trigger-group">
-              <button id="btnToggleBookFilter" class="btn-outline btn-sm" type="button">自选书籍</button>
-              <button id="btnToggleFilter" class="btn-outline btn-sm" type="button">自选模型 / 译者</button>
+              <button id="btnToggleBookFilter" class="btn-outline btn-xs" type="button">自选书籍</button>
+              <button id="btnToggleFilter" class="btn-outline btn-xs" type="button">自选模型 / 译者</button>
             </div>
           </div>
-          <div class="session-actions">
-            <span class="session-counter">本轮已评 <strong id="sessionCountNum">0</strong> 题</span>
-            <button id="btnFinishSession" class="btn-secondary btn-sm" type="button" disabled>结束本轮并查看统计</button>
+          <div class="reading-toolbar">
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-layout="stacked">三行</button>
+              <button type="button" class="seg-btn hide-on-mobile" data-layout="three-col">三栏</button>
+              <button type="button" class="seg-btn" data-layout="two-col">隐原文</button>
+            </div>
+            <button type="button" id="btnQuoteStyle" class="tool-btn" title="同步切换两边译文引号样式">引号「」</button>
+            <button type="button" id="btnDiffHighlight" class="tool-btn" title="标出两版译文差异">标差异</button>
+            <button type="button" id="btnFontToggle" class="tool-btn" title="切换衬线书宋与无衬线黑体">衬线</button>
+            <div class="seg-group">
+              <button type="button" class="seg-btn" data-size="sm">小</button>
+              <button type="button" class="seg-btn active" data-size="md">中</button>
+              <button type="button" class="seg-btn" data-size="lg">大</button>
+            </div>
           </div>
+        </div>
+
+        <div class="context-box hidden" id="psgContextBox">
+          <span id="psgContextText"></span>
+        </div>
+
+        <div class="glossary-bar hidden" id="psgGlossaryBar">
+          <div id="psgGlossaryList" class="glossary-chips"></div>
         </div>
 
         <!-- Expandable Custom Participant Selector -->
@@ -61,11 +78,11 @@
               />
             </div>
             <div class="filter-quick-btns">
-              <button type="button" class="btn-ghost btn-xs" data-filter-preset="clear">清空（默认随机）</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="clear">清空（默认 50% 台版 vs AI · 50% AI 对战）</button>
               <button type="button" class="btn-ghost btn-xs" data-filter-preset="flagship-models">全选旗舰 AI</button>
               <button type="button" class="btn-ghost btn-xs" data-filter-preset="local-models">全选本地专模</button>
               <button type="button" class="btn-ghost btn-xs" data-filter-preset="all-tw">全选台版译者</button>
-              <button type="button" class="btn-ghost btn-xs" data-filter-preset="match-all">全选当前搜索结果</button>
+              <button type="button" class="btn-ghost btn-xs" data-filter-preset="match-all">全选搜索结果</button>
               <button type="button" class="btn-ghost btn-xs" data-filter-preset="all">全选全部</button>
             </div>
           </div>
@@ -88,7 +105,7 @@
           </div>
           <div class="filter-drawer-footer filter-drawer-footer-split">
             <span class="filter-sub-note">本地专模默认随机不抽中，勾选后即可参评</span>
-            <button id="btnApplyFilter" class="btn-primary btn-sm" type="button">应用筛选并抽题</button>
+            <button id="btnApplyFilter" class="btn-primary btn-sm" type="button">应用</button>
           </div>
         </div>
 
@@ -104,8 +121,8 @@
               />
             </div>
             <div class="filter-quick-btns">
-              <button type="button" class="btn-ghost btn-xs" data-book-preset="clear">清空（全部作品）</button>
-              <button type="button" class="btn-ghost btn-xs" data-book-preset="match-all">全选当前搜索结果</button>
+              <button type="button" class="btn-ghost btn-xs" data-book-preset="clear">清空</button>
+              <button type="button" class="btn-ghost btn-xs" data-book-preset="match-all">全选搜索结果</button>
               <button type="button" id="btnJumpToSuggestFromDrawer" class="btn-ghost btn-xs link-accent-btn">
                 提名新书 ↗
               </button>
@@ -114,137 +131,40 @@
           <div id="selectedBooksBar" class="selected-books-bar hidden"></div>
           <div id="filterListBooks" class="book-checkbox-grid"></div>
           <div class="filter-drawer-footer">
-            <button id="btnApplyBookFilter" class="btn-primary btn-sm" type="button">应用书籍筛选并抽题</button>
+            <button id="btnApplyBookFilter" class="btn-primary btn-sm" type="button">应用</button>
           </div>
         </div>
       </div>
 
-      <!-- Passage Context & Reading Toolbar -->
       <div id="arenaWorkspace" class="arena-workspace">
-        <div class="passage-meta-card" id="passageMetaCard">
-          <div class="meta-top-row">
-            <div class="meta-book-info">
-              <span class="passage-id-tag" id="psgIdTag">加载中</span>
-              <span class="passage-book-title" id="psgBookTitle">正在准备盲评段落…</span>
-              <span class="passage-stats" id="psgStats"></span>
-            </div>
-            <div class="reading-toolbar">
-              <div class="seg-group" title="对照排版方式">
-                <button type="button" class="seg-btn active" data-layout="stacked">逐段叠排</button>
-                <button type="button" class="seg-btn hide-on-mobile" data-layout="three-col">三栏对齐</button>
-                <button type="button" class="seg-btn" data-layout="two-col">隐藏原文</button>
-              </div>
-              <button type="button" id="btnQuoteStyle" class="tool-btn" title="同步切换两边译文的引号样式">引号：「」</button>
-              <button type="button" id="btnDiffHighlight" class="tool-btn" title="标出两版译文用词差异处">差异标示：关</button>
-              <button type="button" id="btnFontToggle" class="tool-btn" title="切换衬线书宋与无衬线黑体">字体：衬线</button>
-              <div class="seg-group" title="正文字号">
-                <button type="button" class="seg-btn" data-size="sm">小</button>
-                <button type="button" class="seg-btn active" data-size="md">中</button>
-                <button type="button" class="seg-btn" data-size="lg">大</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="context-box" id="psgContextBox">
-            <span class="context-label">前情与视角：</span>
-            <span id="psgContextText">—</span>
-          </div>
-
-          <div class="glossary-bar" id="psgGlossaryBar">
-            <span class="glossary-label">本段统一专有名词：</span>
-            <div id="psgGlossaryList" class="glossary-chips"></div>
-          </div>
-        </div>
-
-        <!-- Error / Empty Banner -->
         <div id="arenaAlert" class="alert-box hidden"></div>
+
+        <div id="lastMatchRecapBar" class="last-match-recap hidden"></div>
 
         <!-- Synchronized Comparison Surface -->
         <div id="comparisonSurface" class="comparison-surface layout-stacked">
-          <div class="line-eval-banner">
-            <span>点击段落旁 <strong>+ 点评此段</strong> 可单句批注</span>
-          </div>
           <div class="col-headers" id="colHeaders">
             <div class="col-hdr col-hdr-num">#</div>
-            <div class="col-hdr col-hdr-ja">日文原文</div>
-            <div class="col-hdr col-hdr-a">
-              <span>译文 A</span>
-              <span id="revealBadgeA" class="reveal-pill hidden"></span>
-            </div>
-            <div class="col-hdr col-hdr-b">
-              <span>译文 B</span>
-              <span id="revealBadgeB" class="reveal-pill hidden"></span>
-            </div>
+            <div class="col-hdr col-hdr-ja">原文</div>
+            <div class="col-hdr col-hdr-a"><span>A</span></div>
+            <div class="col-hdr col-hdr-b"><span>B</span></div>
           </div>
           <div id="paragraphRows" class="paragraph-rows"></div>
         </div>
 
-        <!-- Sticky Bottom Voting & Post-Vote Reveal Bar -->
-        <div class="vote-dock" id="voteDock">
-          <!-- State A: Pre-vote -->
-          <div id="voteFormArea" class="vote-form-area">
-            <div class="mobile-dock-aux">
-              <button type="button" id="btnToggleMobileReason" class="btn-ghost btn-xs mobile-reason-toggle">
-                + 选填评判理由
-              </button>
-              <button type="button" id="btnSkipMatchMobile" class="btn-ghost btn-xs mobile-skip-inline">跳过此题</button>
-            </div>
-            <div class="reason-row" id="reasonDrawer">
-              <div class="quick-tags" id="quickReasonTags">
-                <button type="button" class="tag-chip" data-tag="文笔更自然流畅">文笔更自然流畅</button>
-                <button type="button" class="tag-chip" data-tag="角色台词更有神韵">角色台词更有神韵</button>
-                <button type="button" class="tag-chip" data-tag="原文语义细节更准">原文语义细节更准</button>
-                <button type="button" class="tag-chip" data-tag="另一版翻译腔较重">另一版翻译腔较重</button>
-                <button type="button" class="tag-chip" data-tag="另一版有人称/语境误判">另一版有人称/语境误判</button>
-              </div>
-              <input
-                type="text"
-                id="voteReasonInput"
-                class="reason-input"
-                maxlength="500"
-                placeholder="选填评判理由…"
-              />
-            </div>
-            <div class="vote-buttons-row">
-              <button type="button" class="vote-btn vote-left" data-outcome="left">
-                <span class="vote-key">1</span>
-                <span class="vote-label-full">译文 A 更好</span>
-                <span class="vote-label-short">A 更好</span>
-              </button>
-              <button type="button" class="vote-btn vote-tie" data-outcome="tie">
-                <span class="vote-key">2</span>
-                <span class="vote-label-full">两者差不多</span>
-                <span class="vote-label-short">差不多</span>
-              </button>
-              <button type="button" class="vote-btn vote-right" data-outcome="right">
-                <span class="vote-key">3</span>
-                <span class="vote-label-full">译文 B 更好</span>
-                <span class="vote-label-short">B 更好</span>
-              </button>
-              <button type="button" id="btnSkipMatch" class="btn-ghost btn-sm skip-btn" title="不计票换下一道题">跳过此题</button>
-            </div>
+        <!-- Single-Line Auto-Tallied Bottom Bar -->
+        <div class="vote-dock vote-dock-single" id="voteDock">
+          <div class="auto-tally-status" id="autoTallyStatus">
+            <span class="tally-muted">A 0 : 0 B</span>
+            <span class="tally-anytime-note"><span class="hide-on-mobile">不必全选 — 随时可停或换题</span><span class="show-on-mobile">随时可停</span></span>
           </div>
-
-          <!-- State B: Post-vote Instant Identity Reveal -->
-          <div id="voteRevealArea" class="vote-reveal-area hidden">
-            <div class="reveal-summary-grid">
-              <div id="revealCardLeft" class="reveal-card">
-                <div class="reveal-side-label">译文 A 身份</div>
-                <div class="reveal-name" id="revealNameLeft">—</div>
-                <div class="reveal-meta" id="revealMetaLeft">—</div>
-              </div>
-              <div class="reveal-vs-center" id="revealOutcomeLabel">已记录评判</div>
-              <div id="revealCardRight" class="reveal-card">
-                <div class="reveal-side-label">译文 B 身份</div>
-                <div class="reveal-name" id="revealNameRight">—</div>
-                <div class="reveal-meta" id="revealMetaRight">—</div>
-              </div>
-            </div>
-            <div class="reveal-actions">
-              <button type="button" id="btnNextMatch" class="btn-primary">下一批段落<span class="hide-on-mobile"> (Enter)</span></button>
-              <button type="button" id="btnRevokeVote" class="btn-outline btn-revoke-vote">作废此票</button>
-              <button type="button" id="btnFinishFromReveal" class="btn-secondary">结束本轮并查看统计</button>
-            </div>
+          <div class="dock-right-actions">
+            <button id="btnFinishSession" class="btn-secondary btn-dock-stat" type="button" disabled>
+              统计 (<span id="sessionCountNum">0</span>)
+            </button>
+            <button type="button" id="btnFinishMatchNext" class="btn-primary btn-next-set">
+              <span class="hide-on-mobile">完成，换下一题 →</span><span class="show-on-mobile">下一题 →</span>
+            </button>
           </div>
         </div>
       </div>
@@ -254,10 +174,7 @@
     <section id="tab-leaderboard" class="tab-panel">
       <div class="section-header-row">
         <div>
-          <h2>综合排名（Bradley-Terry 评分）</h2>
-          <p class="section-desc">
-            Davidson-Bradley-Terry 全局最大似然估计（含平局与 95% 置信区间，基准 1500 分）。
-          </p>
+          <h2>排行榜</h2>
         </div>
         <div class="lb-stats-pills">
           <div class="stat-box">
@@ -284,7 +201,7 @@
       <!-- Filter Tabs for Leaderboard -->
       <div class="lb-filter-bar">
         <div class="seg-group">
-          <button type="button" class="seg-btn active" data-lb-filter="all">全部参评对象</button>
+          <button type="button" class="seg-btn active" data-lb-filter="all">全部</button>
           <button type="button" class="seg-btn" data-lb-filter="flagship">旗舰 AI</button>
           <button type="button" class="seg-btn" data-lb-filter="local">本地专模</button>
           <button type="button" class="seg-btn" data-lb-filter="tw_translator">台版译者</button>
@@ -310,10 +227,8 @@
         </table>
       </div>
 
-      <!-- Head-to-Head Win Rate Matrix -->
       <div class="h2h-section">
-        <h3>两两直接交手记录（胜率矩阵）</h3>
-        <p class="section-desc">行对列直接得分率（胜 1 / 平 0.5）。</p>
+        <h3>直接交手胜率矩阵</h3>
         <div id="h2hContainer" class="table-card h2h-scroll"></div>
       </div>
     </section>
@@ -322,8 +237,7 @@
     <section id="tab-books" class="tab-panel">
       <div class="section-header-row">
         <div>
-          <h2>提名想评测的轻小说作品</h2>
-          <p class="section-desc">可从已有平行语料书单投票，或填写日文名与 BookWalker 链接提名书单外作品。</p>
+          <h2>提名想评测的轻小说</h2>
         </div>
         <div class="lb-stats-pills">
           <div class="stat-box">
@@ -371,15 +285,13 @@
               type="text"
               id="inputCustomBookJa"
               maxlength="120"
-              required
-              placeholder="日文书名"
+              placeholder="书名（中文或日文，填链接可留空）"
             />
             <input
               type="text"
               id="inputCustomBookUrl"
               maxlength="300"
-              required
-              placeholder="BookWalker 链接（bookwalker.jp）"
+              placeholder="或粘贴作品链接（BookWalker / 小说家吧等）"
             />
             <button type="submit" id="btnSubmitCustomBook" class="btn-primary btn-sm">提交提名</button>
           </form>
@@ -652,10 +564,10 @@
 
       <div class="identity-tabs">
         <form id="formNewAnnotator" class="form-stack">
-          <h4>创建新昵称 ID</h4>
+          <h4>修改显示昵称</h4>
           <div class="input-inline">
-            <input type="text" id="inputNewNickname" maxlength="32" required placeholder="输入你的昵称（如：轻小说读者A）" />
-            <button type="submit" class="btn-primary">保存开始</button>
+            <input type="text" id="inputNewNickname" maxlength="32" required placeholder="输入你的昵称…" />
+            <button type="submit" class="btn-primary">保存昵称</button>
           </div>
         </form>
 
